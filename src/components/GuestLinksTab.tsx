@@ -2646,7 +2646,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
             </div>
 
             <p className="text-xs text-[#52717b] leading-relaxed">
-              Gunakan tag <code className="text-[#0e2c34] font-mono font-bold">{"{nama}"}</code> untuk nama tamu, dan <code className="text-[#0e2c34] font-mono font-bold">{"{link}"}</code> untuk tautan undangan.
+              Jangan ubah <code className="text-[#0e2c34] font-mono font-bold">{"{nama}"}</code> dan <code className="text-[#0e2c34] font-mono font-bold">{"{link}"}</code> karena nama dan link otomatis terisi, teks yang lain silahkan diubah
             </p>
 
             <textarea
