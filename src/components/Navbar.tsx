@@ -12,6 +12,8 @@ import {
   Check,
   BookOpen,
   Armchair,
+  Search,
+  X,
 } from 'lucide-react';
 
 export type TabType = 'overview' | 'guests' | 'links' | 'tables' | 'tutorial' | 'customers';
@@ -46,6 +48,17 @@ export const Navbar: React.FC<NavbarProps> = ({
   hasTableManagement,
 }) => {
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const canSwitch = isAdmin && customers.length > 1;
+  const filteredCustomers = searchQuery.trim()
+    ? customers.filter((c) => {
+        const q = searchQuery.toLowerCase();
+        return (
+          c.couple_names.toLowerCase().includes(q) ||
+          c.slug.toLowerCase().includes(q)
+        );
+      })
+    : customers;
 
   // Tab definitions dengan istilah bahasa awam
   const showTablesTab = hasTableManagement !== undefined ? hasTableManagement : hasQrCheckin;
@@ -95,24 +108,30 @@ export const Navbar: React.FC<NavbarProps> = ({
                 />
               </div>
 
-              {/* Customer Switcher */}
+              {/* Customer Switcher (Hanya Admin yang bisa ganti akun undangan) */}
               {customers.length > 0 && (
                 <div className="relative">
                   <button
                     type="button"
-                    onClick={() => setSwitcherOpen(!switcherOpen)}
-                    disabled={customers.length <= 1}
+                    onClick={() => {
+                      if (!canSwitch) return;
+                      setSwitcherOpen((prev) => {
+                        if (prev) setSearchQuery('');
+                        return !prev;
+                      });
+                    }}
+                    disabled={!canSwitch}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition ${
-                      customers.length > 1
+                      canSwitch
                         ? 'bg-[#144d66] hover:bg-[#1a5b78] border-[#1d6382] text-[#FAF6EC] cursor-pointer shadow-xs'
                         : 'bg-[#10475f] border-[#16516d] text-[#c2dbe4] cursor-default'
                     }`}
-                    aria-expanded={switcherOpen}
+                    aria-expanded={canSwitch ? switcherOpen : false}
                   >
                     <span className="truncate max-w-[110px] sm:max-w-[190px]">
                       {selectedCustomer ? selectedCustomer.couple_names : 'Pilih Undangan'}
                     </span>
-                    {customers.length > 1 && (
+                    {canSwitch && (
                       <ChevronDown
                         className={`w-3.5 h-3.5 text-[#DFD0B8] transition-transform ${
                           switcherOpen ? 'rotate-180' : ''
@@ -121,39 +140,76 @@ export const Navbar: React.FC<NavbarProps> = ({
                     )}
                   </button>
 
-                  {/* Dropdown Menu */}
-                  {switcherOpen && customers.length > 1 && (
+                  {/* Dropdown Menu (Admin Only) */}
+                  {switcherOpen && canSwitch && (
                     <>
                       <div
                         className="fixed inset-0 z-20"
-                        onClick={() => setSwitcherOpen(false)}
+                        onClick={() => {
+                          setSwitcherOpen(false);
+                          setSearchQuery('');
+                        }}
                       />
-                      <div className="absolute left-0 mt-2 w-64 bg-[#fffdfa] border border-[#ded4be] rounded-2xl shadow-xl py-1 z-30 max-h-72 overflow-y-auto">
-                        <div className="px-3 py-1.5 text-[10px] font-bold text-[#66848e] uppercase tracking-wider border-b border-[#eee6d5]">
-                          Pilih Undangan ({customers.length})
+                      <div className="absolute left-0 mt-2 w-72 bg-[#fffdfa] border border-[#ded4be] rounded-2xl shadow-xl z-30 overflow-hidden">
+                        <div className="px-3 py-2 border-b border-[#eee6d5] bg-[#faf6ee] space-y-1.5">
+                          <div className="text-[10px] font-bold text-[#66848e] uppercase tracking-wider">
+                            Pilih Undangan ({filteredCustomers.length}/{customers.length})
+                          </div>
+                          <div className="relative">
+                            <Search className="w-3.5 h-3.5 text-[#66848e] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              type="text"
+                              autoFocus
+                              value={searchQuery}
+                              onChange={(e) => setSearchQuery(e.target.value)}
+                              placeholder="Cari nama pasangan / slug..."
+                              aria-label="Cari akun undangan"
+                              className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-[#d8cdb8] bg-white text-xs text-[#0e2c34] placeholder:text-[#8aa2aa] focus:outline-none focus:border-[#0E435A]"
+                            />
+                            {searchQuery && (
+                              <button
+                                type="button"
+                                onClick={() => setSearchQuery('')}
+                                aria-label="Hapus pencarian"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#66848e] hover:text-[#0e2c34] cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        {customers.map((c) => {
-                          const isSelected = selectedCustomer?.id === c.id;
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => {
-                                onSelectCustomer(c);
-                                setSwitcherOpen(false);
-                              }}
-                              className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between hover:bg-[#f3eedf] transition ${
-                                isSelected ? 'bg-[#ebe3cf] text-[#0e2c34] font-bold' : 'text-[#2b4c56]'
-                              }`}
-                            >
-                              <div className="truncate pr-2">
-                                <p className="truncate text-[#0e2c34] font-medium">{c.couple_names}</p>
-                                <p className="text-[10px] text-[#6d8b94] font-mono">/{c.slug}</p>
-                              </div>
-                              {isSelected && <Check className="w-4 h-4 text-[#0f3b47] shrink-0" />}
-                            </button>
-                          );
-                        })}
+
+                        <div className="max-h-64 overflow-y-auto py-1">
+                          {filteredCustomers.length === 0 ? (
+                            <div className="px-3 py-4 text-center text-xs text-[#6d8b94]">
+                              Tidak ada undangan yang cocok.
+                            </div>
+                          ) : (
+                            filteredCustomers.map((c) => {
+                              const isSelected = selectedCustomer?.id === c.id;
+                              return (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectCustomer(c);
+                                    setSwitcherOpen(false);
+                                    setSearchQuery('');
+                                  }}
+                                  className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between hover:bg-[#f3eedf] transition cursor-pointer ${
+                                    isSelected ? 'bg-[#ebe3cf] text-[#0e2c34] font-bold' : 'text-[#2b4c56]'
+                                  }`}
+                                >
+                                  <div className="truncate pr-2">
+                                    <p className="truncate text-[#0e2c34] font-medium">{c.couple_names}</p>
+                                    <p className="text-[10px] text-[#6d8b94] font-mono">/{c.slug}</p>
+                                  </div>
+                                  {isSelected && <Check className="w-4 h-4 text-[#0f3b47] shrink-0" />}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
                       </div>
                     </>
                   )}
