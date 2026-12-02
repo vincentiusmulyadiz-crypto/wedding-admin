@@ -7,9 +7,11 @@ import {
   LayoutDashboard,
   Mail,
   MessageCircle,
+  PlayCircle,
   Search,
   Users,
 } from 'lucide-react';
+import { TOUR_START_KEY } from './OnboardingTour';
 
 interface TutorialTabProps {
   onSelectTab?: (tab: 'overview' | 'guests' | 'links' | 'tutorial' | 'customers') => void;
@@ -27,6 +29,32 @@ export const TutorialTab: React.FC<TutorialTabProps> = ({ onSelectTab }) => {
           Ringkasan langkah mengundang tamu, mengatur jatah pax atau grup WhatsApp, hingga memantau kehadiran.
         </p>
       </div>
+
+      {/* Tur interaktif di halaman Tautan Tamu */}
+      {onSelectTab && (
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200">
+          <div className="flex items-start gap-2.5 flex-1">
+            <PlayCircle className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+            <div>
+              <strong className="text-sm text-emerald-950 block">Baru pertama kali?</strong>
+              <span className="text-xs text-emerald-900 leading-relaxed">
+                Ikuti panduan singkat yang menunjukkan langsung cara menambah tamu dan mengirim undangan.
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              sessionStorage.setItem(TOUR_START_KEY, '1');
+              onSelectTab('links');
+            }}
+            className="min-h-11 inline-flex items-center justify-center gap-1.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shrink-0 cursor-pointer"
+          >
+            <span>Mulai Panduan</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Bagian 1: Tautan Tamu */}
       <section className="bg-[#fffdfa] border border-[#e5dcce] rounded-2xl p-4 sm:p-6 space-y-4">
@@ -67,7 +95,9 @@ export const TutorialTab: React.FC<TutorialTabProps> = ({ onSelectTab }) => {
               <span>
                 Ketik nama, nomor WA, dan jatah pax (1–10 atau ketik jumlah sendiri) lalu klik{' '}
                 <strong>Tambah Tamu</strong>. Untuk banyak nama sekaligus, klik{' '}
-                <strong>Tempel Banyak Sekaligus</strong>.
+                <strong>Tempel Banyak Sekaligus</strong> lalu tulis satu tamu per baris dengan format{' '}
+                <strong>Nama, Nomor HP, Jatah Tamu</strong> (contoh: <em>Budi &amp; Keluarga, 08123456789, 4</em>). Nomor HP
+                boleh kosong (<em>Siti, , 3</em>); jatah tamu otomatis 2 jika tidak diisi.
               </span>
             </div>
           </li>
@@ -77,10 +107,10 @@ export const TutorialTab: React.FC<TutorialTabProps> = ({ onSelectTab }) => {
               2
             </span>
             <div>
-              <strong className="text-[#0e2c34] block">Pilih Mode Perorangan atau Grup WA</strong>
+              <strong className="text-[#0e2c34] block">Pilih Tamu Individu atau Grup WhatsApp</strong>
               <span>
-                <strong>Perorangan:</strong> nama tamu otomatis terisi di form RSVP (tetap bisa diedit).{' '}
-                <strong>Grup WA:</strong> centang mode grup lalu klik <strong>Buat Link Grup</strong> — setiap anggota yang membuka link wajib mengisi nama pribadinya sendiri agar data tidak tertumpuk.
+                <strong>Tamu Individu:</strong> nama tamu otomatis terisi di form RSVP (tetap bisa diedit).{' '}
+                <strong>Grup WhatsApp:</strong> pilih tombol Grup WhatsApp lalu klik <strong>Buat Link Grup</strong> — setiap anggota yang membuka link wajib mengisi nama pribadinya sendiri agar data tidak tertumpuk.
               </span>
             </div>
           </li>
@@ -93,8 +123,10 @@ export const TutorialTab: React.FC<TutorialTabProps> = ({ onSelectTab }) => {
               <strong className="text-emerald-950 block">Kirim WhatsApp &amp; Pantau Status Link</strong>
               <span className="text-emerald-900">
                 Klik <strong>Kirim via WhatsApp</strong> di baris tamu (redaksi pesan bisa diubah lewat{' '}
-                <strong>Ubah Template Pesan WhatsApp</strong>) atau klik{' '}
-                <strong>Salin Semua Tautan</strong>. Gunakan filter status di atas daftar untuk melihat tamu:
+                <strong>Ubah Template Pesan WhatsApp</strong> — jangan hapus <strong>{'{nama}'}</strong> dan{' '}
+                <strong>{'{link}'}</strong>). Untuk kirim lewat aplikasi lain (Instagram, Telegram, SMS), tekan ikon salin di
+                sebelah link tamu lalu tempel di aplikasi tersebut, atau klik <strong>Salin Semua Tautan</strong>. Gunakan
+                filter status di atas daftar untuk melihat tamu:
               </span>
               <div className="flex flex-wrap gap-2 mt-2 text-[11px] font-semibold">
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-[#ded4be] text-slate-700">

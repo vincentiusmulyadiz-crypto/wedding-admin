@@ -22,6 +22,7 @@ import {
   isEventFilterEnabled,
 } from '../lib/tableSync';
 import { EntrancePassModal } from './EntrancePassModal';
+import { OnboardingTour, TOUR_START_KEY, type TourStep } from './OnboardingTour';
 import { normalizePhoneNumber, formatPhoneNumber } from '../lib/format';
 import { showToast } from '../lib/toast';
 import {
@@ -48,7 +49,84 @@ import {
   Armchair,
   Filter,
   BookUser,
+  CircleHelp,
 } from 'lucide-react';
+
+const TAUTAN_TOUR_STEPS: TourStep[] = [
+  {
+    title: 'Halo, selamat datang!',
+    body: 'Di halaman ini Anda memasukkan nama tamu, lalu mengirim undangan ke mereka lewat WhatsApp. Yuk, kami tunjukkan caranya — hanya butuh 1 menit.',
+  },
+  {
+    target: 'tour-type',
+    title: 'Pilih jenis undangan',
+    body: (
+      <>
+        <strong>Tamu Individu</strong> untuk mengundang satu orang atau keluarga lewat chat pribadi.{' '}
+        <strong>Grup WhatsApp</strong> jika ingin membagikan satu link ke grup (misalnya grup kantor).
+      </>
+    ),
+  },
+  {
+    target: 'tour-form',
+    title: 'Isi data tamu',
+    body: 'Ketik nama tamu, nomor WhatsApp-nya, dan berapa orang yang boleh datang bersamanya (jumlah tamu).',
+  },
+  {
+    target: 'tour-add',
+    title: 'Tekan "Tambah Tamu"',
+    body: 'Tamu langsung masuk ke daftar, dan link undangan khusus atas namanya otomatis dibuat.',
+  },
+  {
+    target: 'tour-batch',
+    title: 'Punya banyak tamu?',
+    body: (
+      <>
+        Tekan <strong>Tempel Banyak</strong> untuk memasukkan banyak tamu sekaligus. Tulis satu tamu per baris dengan
+        format <strong>Nama, Nomor HP, Jatah Tamu</strong>. Nomor HP boleh kosong; jatah tamu otomatis 2 jika tidak diisi.
+        <code className="block mt-2 px-2.5 py-1.5 rounded-lg bg-[#faf6ee] border border-[#ded4be] text-[11px] leading-relaxed text-[#0e2c34] whitespace-pre">
+          {'Budi & Keluarga, 08123456789, 4\nSiti, , 3\nAndi'}
+        </code>
+      </>
+    ),
+  },
+  {
+    target: 'tour-baseurl',
+    title: 'Cek alamat undangan Anda',
+    body: 'Pastikan kotak ini berisi alamat undangan Anda, contoh: namapasangan.joyever.id. Jika masih kosong, isi sekali saja — nanti tersimpan otomatis.',
+  },
+  {
+    target: 'tour-template',
+    title: 'Atur kata-kata undangan',
+    body: (
+      <>
+        Lewat <strong>Ubah Template Pesan</strong>, Anda bisa menulis ulang pesan undangan dengan gaya bahasa Anda
+        sendiri. Kata <strong>{'{nama}'}</strong> dan <strong>{'{link}'}</strong> jangan dihapus — keduanya otomatis
+        berganti menjadi nama dan link masing-masing tamu.
+      </>
+    ),
+  },
+  {
+    target: 'tour-send',
+    title: 'Kirim lewat WhatsApp',
+    body: (
+      <>
+        Semua tamu muncul di sini. Tekan tombol hijau <strong>Kirim via WhatsApp</strong> — WhatsApp terbuka dengan
+        pesan undangan yang sudah siap, tinggal tekan kirim.
+      </>
+    ),
+  },
+  {
+    target: 'tour-copy',
+    title: 'Kirim lewat aplikasi lain',
+    body: (
+      <>
+        Mau kirim lewat Instagram, Telegram, atau SMS? Tekan <strong>ikon salin</strong> di sebelah link tamu, lalu
+        tempel (paste) link itu di aplikasi pilihan Anda.
+      </>
+    ),
+  },
+];
 
 export interface InvitedGuest {
   id: string;
@@ -732,6 +810,25 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
   const linkFormatStorageKey = `link_format_${customer.id}`;
 
   const previewBaseUrl = getBaseUrlPreviewFormat(customer);
+
+  // Tur panduan: tampil otomatis sekali untuk tiap akun, bisa diulang lewat tombol "Lihat Panduan".
+  // shortcut: tanda "sudah dilihat" disimpan per browser (localStorage), bukan di akun cloud.
+  const tourSeenKey = `joyever_tour_tautan_v1_${userId || customer.id}`;
+  const [showTour, setShowTour] = useState(false);
+  useEffect(() => {
+    // Dari tombol "Mulai Panduan" (Tutorial) tur selalu tampil, walau sudah pernah dilihat
+    const fromTutorial = sessionStorage.getItem(TOUR_START_KEY) === '1';
+    if (!fromTutorial && localStorage.getItem(tourSeenKey)) return;
+    const t = setTimeout(() => {
+      sessionStorage.removeItem(TOUR_START_KEY); // hapus di sini, bukan di awal: efek bisa jalan 2x (StrictMode)
+      setShowTour(true);
+    }, 500); // tunggu tata letak selesai
+    return () => clearTimeout(t);
+  }, [tourSeenKey]);
+  const closeTour = () => {
+    localStorage.setItem(tourSeenKey, '1');
+    setShowTour(false);
+  };
 
   // Status sinkronisasi ke akun Supabase Cloud
   const [syncStatus, setSyncStatus] = useState<'synced' | 'saving' | 'offline'>('synced');
@@ -1560,6 +1657,8 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
   return (
     <div className="space-y-6">
+      {showTour && <OnboardingTour steps={TAUTAN_TOUR_STEPS} onClose={closeTour} />}
+
       {/* Header & Aksi Sekunder */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -1568,7 +1667,14 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
             <span>Kirim Undangan via WhatsApp</span>
           </h1>
           <div className="flex flex-wrap items-center gap-2 mt-1">
-            
+            <button
+              type="button"
+              onClick={() => setShowTour(true)}
+              className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0f3b47] bg-[#f0ebd9] hover:bg-[#e6deca] border border-[#ded4be] px-2.5 py-1 rounded-full transition"
+            >
+              <CircleHelp className="w-3.5 h-3.5" />
+              <span>Lihat Panduan</span>
+            </button>
             {syncStatus === 'saving' && (
               <span className="inline-flex items-center gap-1.5 text-[11px] text-teal-700 font-medium bg-teal-50 border border-teal-200/60 px-2 py-0.5 rounded-full">
                 <RotateCw className="w-3 h-3 animate-spin text-teal-600" />
@@ -1594,6 +1700,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
         <div className="flex items-center gap-2 sm:gap-2.5">
           <button
             type="button"
+            data-tour="tour-batch"
             onClick={handleOpenBatchModal}
             className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-3 sm:px-3.5 py-2.5 sm:py-2 rounded-xl text-xs font-bold text-[#0f3b47] bg-[#f0ebd9] hover:bg-[#e6deca] border border-[#ded4be] transition shadow-xs whitespace-nowrap"
           >
@@ -1632,7 +1739,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
           </h2>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex w-full sm:w-auto rounded-xl border border-[#ded4be] p-0.5 bg-[#faf6ee] text-xs" role="group" aria-label="Pilih tipe undangan">
+            <div data-tour="tour-type" className="flex w-full sm:w-auto rounded-xl border border-[#ded4be] p-0.5 bg-[#faf6ee] text-xs" role="group" aria-label="Pilih tipe undangan">
               <button
                 type="button"
                 onClick={() => setQuickIsGroup(false)}
@@ -1675,7 +1782,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
         )}
 
         {/* Quick inline add form */}
-        <form onSubmit={handleQuickAdd} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1">
+        <form data-tour="tour-form" onSubmit={handleQuickAdd} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1">
           <div
             className={
               quickIsGroup
@@ -1816,6 +1923,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
           <div className="sm:col-span-2">
             <button
               type="submit"
+              data-tour="tour-add"
               disabled={!quickName.trim()}
               className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white bg-[#0f3b47] hover:bg-[#154e5e] disabled:opacity-40 transition shadow-xs whitespace-nowrap cursor-pointer"
               title={quickIsGroup ? 'Buat tautan grup WhatsApp' : 'Tambahkan tamu ini ke daftar'}
@@ -1867,7 +1975,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
         </div>
 
         {/* Kotak Link Undangan (Base URL) */}
-        <div className="space-y-1.5">
+        <div data-tour="tour-baseurl" className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="block text-xs font-bold text-[#0e2c34]">
               Link Undangan (Base URL)
@@ -1916,6 +2024,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
           <div className="flex items-center gap-2 text-xs">
             <button
               type="button"
+              data-tour="tour-template"
               onClick={() => setShowTemplateModal(true)}
               className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-1.5 rounded-xl text-xs font-bold text-[#0e2c34] bg-[#f0ebd9] hover:bg-[#e6deca] border border-[#ded4be] transition shadow-xs whitespace-nowrap"
               title="Ubah template kata-kata pesan WhatsApp untuk tamu"
@@ -1995,7 +2104,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
         {/* Daftar Tamu dengan Tombol WhatsApp sebagai Aksi Utama */}
         {filteredGuests.length === 0 ? (
-          <div className="py-12 text-center space-y-3 bg-[#faf6ee] rounded-2xl border border-[#ded4be]">
+          <div data-tour="tour-send tour-copy" className="py-12 text-center space-y-3 bg-[#faf6ee] rounded-2xl border border-[#ded4be]">
             <Users className="w-10 h-10 text-[#85a1ab] mx-auto" />
             <h3 className="text-sm font-bold text-[#0e2c34]">Belum ada tamu di daftar ini</h3>
             <p className="text-xs text-[#52717b] max-w-sm mx-auto">
@@ -2159,7 +2268,10 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                     </div>
 
                     {/* Preview Tautan Undangan & Kode QR Pass */}
-                    <div className="flex items-center gap-2 flex-wrap">
+                    <div
+                      data-tour={guest.id === filteredGuests[0].id ? 'tour-copy' : undefined}
+                      className="flex items-center gap-2 flex-wrap"
+                    >
                       <span
                         className="text-[11px] font-mono text-[#52717b] truncate min-w-0 flex-1 sm:flex-initial max-w-sm sm:max-w-md bg-white/70 px-2 py-0.5 rounded border border-[#ded4be]"
                         title={guest.link}
@@ -2238,6 +2350,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                   <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 self-stretch sm:self-auto justify-end pt-3 sm:pt-0 border-t border-[#eee5d4] sm:border-0">
                     <a
                       href={waUrl}
+                      data-tour={guest.id === filteredGuests[0].id ? 'tour-send' : undefined}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-3 sm:py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs shadow-xs transition"
@@ -2321,7 +2434,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
             </div>
 
             <p className="text-xs text-[#52717b] leading-relaxed">
-              Salin dan tempel daftar tamu Anda di sini (satu baris per tamu). Format: <code className="text-[#0e2c34] font-bold">Nama, Nomor HP, Jatah Tamu</code> (opsional, default 2 orang, maks 6) atau cukup <code className="text-[#0e2c34] font-bold">Nama</code> saja jika belum ada nomor.
+              Salin dan tempel daftar tamu Anda di sini (satu baris per tamu). Format: <code className="text-[#0e2c34] font-bold">Nama, Nomor HP, Jatah Tamu</code> (nomor HP &amp; jatah tamu opsional, jatah default 2 orang) atau cukup <code className="text-[#0e2c34] font-bold">Nama</code> saja jika belum ada nomor.
             </p>
 
             <textarea
