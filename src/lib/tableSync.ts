@@ -3,6 +3,19 @@ import { getSupabase } from './supabase';
 
 export type GuestCategory = 'VVIP' | 'VIP' | 'Reguler';
 export type TableShape = 'round' | 'rect' | 'square';
+export type FloorElementKind = 'stage' | 'food' | 'entrance' | 'photobooth' | 'box';
+
+export interface FloorElement {
+  id: string;
+  kind: FloorElementKind;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation?: number;
+  color?: string;
+}
 
 export interface WeddingTable {
   id: string;
@@ -13,6 +26,9 @@ export interface WeddingTable {
   category: GuestCategory;
   session: 'Semua Sesi' | 'Semua Acara' | 'Akad / Pemberkatan' | 'Resepsi';
   notes?: string;
+  x?: number;
+  y?: number;
+  rotation?: number;
 }
 
 export interface GuestExtendedMeta {
@@ -21,6 +37,7 @@ export interface GuestExtendedMeta {
   is_group?: boolean;
   table_id?: string;
   seat_numbers?: string; // e.g. 'A1-01, A1-02'
+  seat_indices?: number[]; // e.g. [1, 2]
   max_guests?: number;
   event_filter?: 'all' | 'akad' | 'reception';
 }
@@ -148,6 +165,334 @@ export function saveStoredTables(cust: Customer, tables: WeddingTable[]): void {
   } catch {
     // Ignore
   }
+}
+
+export const getFloorStorageKey = (cust: Customer): string =>
+  `floor_elements_v1_${cust.id || cust.slug || 'unknown'}`;
+
+export const DEFAULT_DEMO_FLOOR_ELEMENTS: FloorElement[] = [
+  {
+    id: 'el-stage-default',
+    kind: 'stage',
+    label: 'Pelaminan / Panggung',
+    x: 430,
+    y: 56,
+    width: 340,
+    height: 100,
+    rotation: 0,
+    color: 'navy',
+  },
+  {
+    id: 'el-food-default',
+    kind: 'food',
+    label: 'Stand Makanan / Buffet',
+    x: 920,
+    y: 220,
+    width: 170,
+    height: 220,
+    rotation: 0,
+    color: 'sand',
+  },
+  {
+    id: 'el-entrance-default',
+    kind: 'entrance',
+    label: 'Pintu Masuk & Registrasi',
+    x: 470,
+    y: 660,
+    width: 260,
+    height: 64,
+    rotation: 0,
+    color: 'sage',
+  },
+];
+
+export function loadStoredFloorElements(cust: Customer): FloorElement[] {
+  try {
+    const raw = localStorage.getItem(getFloorStorageKey(cust));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // Ignore
+  }
+  if (cust.slug === 'romeo-juliet' || cust.id.includes('demo')) {
+    return DEFAULT_DEMO_FLOOR_ELEMENTS;
+  }
+  return [];
+}
+
+export function saveStoredFloorElements(cust: Customer, elements: FloorElement[]): void {
+  try {
+    localStorage.setItem(getFloorStorageKey(cust), JSON.stringify(elements));
+  } catch {
+    // Ignore
+  }
+}
+
+export const FLOOR_CANVAS_W = 1440;
+export const FLOOR_CANVAS_H = 920;
+
+export function getTableCanvasDimensions(
+  shape: TableShape,
+  capacity: number
+): { w: number; h: number } {
+  if (shape === 'rect') {
+    const perSide = Math.max(2, Math.ceil(capacity / 2));
+    const tableW = Math.max(120, perSide * 30 + 20);
+    return { w: tableW + 24, h: 120 };
+  }
+  if (shape === 'square') {
+    return { w: 136, h: 136 };
+  }
+  const size = capacity >= 12 ? 156 : 138;
+  return { w: size, h: size };
+}
+
+interface Box2D {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function collectOccupiedBoxes(
+  tables: WeddingTable[],
+  elements: FloorElement[],
+  gap = 20
+): Box2D[] {
+  const boxes: Box2D[] = [];
+  tables.forEach((t, idx) => {
+    const { w, h } = getTableCanvasDimensions(t.shape, t.capacity);
+    const cx = typeof t.x === 'number' ? t.x : 220 + (idx % 4) * 220;
+    const cy = typeof t.y === 'number' ? t.y : 250 + Math.floor(idx / 4) * 210;
+    boxes.push({
+      x1: cx - w / 2 - gap,
+      y1: cy - h / 2 - gap,
+      x2: cx + w / 2 + gap,
+      y2: cy + h / 2 + gap,
+    });
+  });
+  elements.forEach((el) => {
+    boxes.push({
+      x1: el.x - gap,
+      y1: el.y - gap,
+      x2: el.x + el.width + gap,
+      y2: el.y + el.height + gap,
+    });
+  });
+  return boxes;
+}
+
+function overlapsAny(candidate: Box2D, boxes: Box2D[]): boolean {
+  return boxes.some(
+    (b) =>
+      candidate.x1 < b.x2 &&
+      candidate.x2 > b.x1 &&
+      candidate.y1 < b.y2 &&
+      candidate.y2 > b.y1
+  );
+}
+
+const snap8 = (v: number) => Math.round(v / 8) * 8;
+
+/**
+ * Finds the nearest neat, non-overlapping center position (x, y) for a new/duplicated table.
+ */
+export function findSmartTablePosition(
+  shape: TableShape,
+  capacity: number,
+  existingTables: WeddingTable[],
+  existingElements: FloorElement[],
+  preferredAnchor?: { x: number; y: number }
+): { x: number; y: number } {
+  const { w, h } = getTableCanvasDimensions(shape, capacity);
+  const boxes = collectOccupiedBoxes(existingTables, existingElements, 22);
+  const minCx = Math.ceil(w / 2) + 40;
+  const maxCx = FLOOR_CANVAS_W - Math.ceil(w / 2) - 40;
+  const minCy = Math.ceil(h / 2) + 40;
+  const maxCy = FLOOR_CANVAS_H - Math.ceil(h / 2) - 40;
+
+  const fits = (cx: number, cy: number) =>
+    cx >= minCx &&
+    cx <= maxCx &&
+    cy >= minCy &&
+    cy <= maxCy &&
+    !overlapsAny(
+      { x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 },
+      boxes
+    );
+
+  // 1. If duplicating near a specific table, try right / below / left / above first
+  if (preferredAnchor) {
+    const stepX = snap8(w + 36);
+    const stepY = snap8(h + 36);
+    const nearOffsets = [
+      { dx: stepX, dy: 0 },
+      { dx: 0, dy: stepY },
+      { dx: -stepX, dy: 0 },
+      { dx: stepX, dy: stepY },
+      { dx: -stepX, dy: stepY },
+      { dx: 0, dy: -stepY },
+    ];
+    for (const off of nearOffsets) {
+      const cx = snap8(preferredAnchor.x + off.dx);
+      const cy = snap8(preferredAnchor.y + off.dy);
+      if (fits(cx, cy)) return { x: cx, y: cy };
+    }
+  }
+
+  // 2. Main guest seating zone (below stage, aligned in neat rows & columns)
+  const stepX = snap8(Math.max(192, w + 40));
+  const stepY = snap8(Math.max(184, h + 40));
+  for (let cy = 240; cy <= maxCy; cy += stepY) {
+    for (let cx = 240; cx <= 1120; cx += stepX) {
+      if (fits(snap8(cx), snap8(cy))) return { x: snap8(cx), y: snap8(cy) };
+    }
+  }
+
+  // 3. Fallback full-canvas scan at 40px increments
+  for (let cy = minCy; cy <= maxCy; cy += 40) {
+    for (let cx = minCx; cx <= maxCx; cx += 40) {
+      if (fits(snap8(cx), snap8(cy))) return { x: snap8(cx), y: snap8(cy) };
+    }
+  }
+
+  return { x: snap8(minCx + (existingTables.length % 5) * 32), y: snap8(240) };
+}
+
+/**
+ * Finds a neat, non-overlapping top-left position (x, y) in the semantic zone for a venue element.
+ */
+export function findSmartElementPosition(
+  kind: FloorElementKind,
+  width: number,
+  height: number,
+  existingTables: WeddingTable[],
+  existingElements: FloorElement[]
+): { x: number; y: number } {
+  const boxes = collectOccupiedBoxes(existingTables, existingElements, 20);
+  const minX = 32;
+  const maxX = FLOOR_CANVAS_W - width - 32;
+  const minY = 32;
+  const maxY = FLOOR_CANVAS_H - height - 32;
+
+  const fits = (x: number, y: number) =>
+    x >= minX &&
+    x <= maxX &&
+    y >= minY &&
+    y <= maxY &&
+    !overlapsAny({ x1: x, y1: y, x2: x + width, y2: y + height }, boxes);
+
+  // Semantic zone candidates
+  const candidates: { x: number; y: number }[] = [];
+  const centerX = snap8((FLOOR_CANVAS_W - width) / 2 - 80);
+
+  if (kind === 'stage') {
+    // Top-center
+    for (let y = 40; y <= 240; y += 32) {
+      for (const dx of [0, -160, 160, -320, 320]) {
+        candidates.push({ x: snap8(centerX + dx), y: snap8(y) });
+      }
+    }
+  } else if (kind === 'entrance') {
+    // Bottom-center
+    for (let y = 640; y >= 480; y -= 32) {
+      for (const dx of [0, -160, 160, -320, 320]) {
+        candidates.push({ x: snap8(centerX + dx), y: snap8(y) });
+      }
+    }
+  } else if (kind === 'food') {
+    // Right perimeter first, then left perimeter
+    for (let y = 176; y <= maxY; y += 48) {
+      candidates.push({ x: snap8(FLOOR_CANVAS_W - width - 48), y: snap8(y) });
+      candidates.push({ x: snap8(48), y: snap8(y) });
+    }
+  } else {
+    // Photo booth / box: left or right lower perimeter
+    for (let y = 440; y >= 160; y -= 48) {
+      candidates.push({ x: snap8(48), y: snap8(y) });
+      candidates.push({ x: snap8(FLOOR_CANVAS_W - width - 48), y: snap8(y) });
+    }
+  }
+
+  for (const c of candidates) {
+    if (fits(c.x, c.y)) return c;
+  }
+
+  // Fallback full-canvas scan
+  for (let y = minY; y <= maxY; y += 40) {
+    for (let x = minX; x <= maxX; x += 40) {
+      if (fits(snap8(x), snap8(y))) return { x: snap8(x), y: snap8(y) };
+    }
+  }
+
+  return { x: snap8(Math.min(maxX, 48)), y: snap8(Math.min(maxY, 48)) };
+}
+
+export interface SeatAllocationGuest {
+  id: string;
+  table_id?: string;
+  max_guests?: number;
+  seat_indices?: number[];
+}
+
+export function getOccupiedSeatsForTable(
+  tableId: string,
+  guests: SeatAllocationGuest[],
+  ignoreGuestIds?: Set<string>,
+  extraOccupied?: Set<number>
+): Set<number> {
+  const occupied = new Set<number>(extraOccupied);
+  let legacyCursor = 1;
+  guests
+    .filter((g) => g.table_id === tableId && (!ignoreGuestIds || !ignoreGuestIds.has(g.id)))
+    .forEach((g) => {
+      const gpax = g.max_guests && g.max_guests > 0 ? g.max_guests : 2;
+      if (Array.isArray(g.seat_indices) && g.seat_indices.length > 0) {
+        g.seat_indices.forEach((s) => occupied.add(s));
+      } else {
+        for (let k = 0; k < gpax; k++) {
+          while (occupied.has(legacyCursor)) legacyCursor++;
+          occupied.add(legacyCursor++);
+        }
+      }
+    });
+  return occupied;
+}
+
+export function allocateTableSeats(
+  table: WeddingTable,
+  pax: number,
+  occupied: Set<number>,
+  preferredStartSeat = 1
+): { indices: number[]; numbers: string } {
+  const cap = Math.max(table.capacity, 1);
+  const start = Math.max(1, Math.min(cap, preferredStartSeat));
+  const chosen: number[] = [];
+
+  for (let offset = 0; offset < cap && chosen.length < pax; offset++) {
+    const seatNum = ((start - 1 + offset) % cap) + 1;
+    if (!occupied.has(seatNum)) {
+      chosen.push(seatNum);
+      occupied.add(seatNum);
+    }
+  }
+
+  let overflow = cap + 1;
+  while (chosen.length < pax) {
+    if (!occupied.has(overflow)) {
+      chosen.push(overflow);
+      occupied.add(overflow);
+    }
+    overflow++;
+  }
+
+  const code = table.code || table.name || 'A1';
+  return {
+    indices: chosen,
+    numbers: chosen.map((s) => formatSeatCode(code, s)).join(', '),
+  };
 }
 
 export function isQrCheckinEnabled(cust: Customer, cloudEnabled?: boolean | null): boolean {
@@ -442,6 +787,7 @@ export async function setCustomerQrCheckinEnabled(
  */
 export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
   tables: WeddingTable[] | null;
+  floorElements: FloorElement[] | null;
   guestMeta: Record<string, GuestExtendedMeta>;
   qrCheckinEnabled: boolean;
   tableManagementEnabled: boolean;
@@ -449,6 +795,7 @@ export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
   eventFilterEnabled: boolean;
 }> {
   let tables: WeddingTable[] | null = null;
+  let floorElements: FloorElement[] | null = null;
   let guestMeta: Record<string, GuestExtendedMeta> = {};
   let qrCheckinEnabled = isQrCheckinEnabled(cust);
   let tableManagementEnabled = isTableManagementEnabled(cust);
@@ -473,6 +820,10 @@ export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
           const parsed = JSON.parse(data.phone);
           if (parsed && Array.isArray(parsed.tables)) {
             tables = parsed.tables;
+          }
+          if (parsed && Array.isArray(parsed.floorElements)) {
+            floorElements = parsed.floorElements;
+            saveStoredFloorElements(cust, parsed.floorElements);
           }
           if (parsed && parsed.guestMeta && typeof parsed.guestMeta === 'object') {
             guestMeta = parsed.guestMeta;
@@ -554,8 +905,11 @@ export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
   if (!tables) {
     tables = loadStoredTables(cust);
   }
+  if (!floorElements) {
+    floorElements = loadStoredFloorElements(cust);
+  }
 
-  return { tables, guestMeta, qrCheckinEnabled, tableManagementEnabled, guestCategoryEnabled, eventFilterEnabled };
+  return { tables, floorElements, guestMeta, qrCheckinEnabled, tableManagementEnabled, guestCategoryEnabled, eventFilterEnabled };
 }
 
 /**
@@ -565,9 +919,13 @@ export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
 export async function saveSharedConfigToCloud(
   cust: Customer,
   tables: WeddingTable[],
-  guestMeta?: Record<string, GuestExtendedMeta>
+  guestMeta?: Record<string, GuestExtendedMeta>,
+  floorElements?: FloorElement[]
 ): Promise<void> {
   saveStoredTables(cust, tables);
+  if (floorElements !== undefined) {
+    saveStoredFloorElements(cust, floorElements);
+  }
 
   if (!cust.id || cust.id.includes('demo')) return;
 
@@ -601,6 +959,7 @@ export async function saveSharedConfigToCloud(
       slug: cust.slug || rawExisting.slug,
       coupleNames: cust.couple_names || rawExisting.coupleNames,
       tables,
+      floorElements: floorElements !== undefined ? floorElements : (rawExisting.floorElements || []),
       guestMeta: mergedGuestMeta,
       qrCheckinEnabled: isQrCheckinEnabled(cust),
       tableManagementEnabled: isTableManagementEnabled(cust),

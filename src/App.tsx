@@ -663,6 +663,7 @@ ON CONFLICT (slug) DO UPDATE SET owner_id = EXCLUDED.owner_id;`}
                 key={selectedCustomer.id || selectedCustomer.slug}
                 customer={selectedCustomer}
                 userId={session.user.id}
+                hasGuestCategory={hasGuestCategory}
               />
             )}
 

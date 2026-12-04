@@ -138,6 +138,8 @@ export interface InvitedGuest {
   group_name?: string;
   is_group?: boolean;
   table_id?: string;
+  seat_numbers?: string;
+  seat_indices?: number[];
   event_filter?: 'all' | 'akad' | 'reception';
   opened_at?: string | null;
 }
@@ -532,6 +534,8 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
             group_name: localGuest?.group_name ?? ext?.group_name ?? '',
             is_group: isGroup,
             table_id: localGuest?.table_id ?? ext?.table_id ?? '',
+            seat_numbers: localGuest?.seat_numbers ?? ext?.seat_numbers ?? undefined,
+            seat_indices: localGuest?.seat_indices ?? ext?.seat_indices ?? undefined,
             event_filter: (localGuest?.event_filter || ext?.event_filter || 'all') as any,
           };
         });
@@ -583,7 +587,9 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
 };
 
 // Simpan daftar tamu secara permanen khusus untuk customer.id ini saja
-export const saveGuestsToCloud = async (
+const cloudGuestSaveQueues = new Map<string, Promise<boolean>>();
+
+const runSaveGuestsToCloud = async (
   cust: Customer,
   guestList: InvitedGuest[]
 ): Promise<boolean> => {
@@ -642,6 +648,8 @@ export const saveGuestsToCloud = async (
             group_name: g.group_name || '',
             is_group: Boolean(g.is_group),
             table_id: g.table_id || '',
+            seat_numbers: g.seat_numbers || undefined,
+            seat_indices: Array.isArray(g.seat_indices) ? g.seat_indices : undefined,
             max_guests: quota,
             event_filter: g.event_filter || 'all',
           };
@@ -651,6 +659,8 @@ export const saveGuestsToCloud = async (
               group_name: g.group_name || '',
               is_group: Boolean(g.is_group),
               table_id: g.table_id || '',
+              seat_numbers: g.seat_numbers || undefined,
+              seat_indices: Array.isArray(g.seat_indices) ? g.seat_indices : undefined,
               max_guests: quota,
               event_filter: g.event_filter || 'all',
             };
@@ -692,6 +702,19 @@ export const saveGuestsToCloud = async (
     console.error('Error saving guests to cloud:', e);
     return false;
   }
+};
+
+export const saveGuestsToCloud = (
+  cust: Customer,
+  guestList: InvitedGuest[]
+): Promise<boolean> => {
+  const key = cust.id || cust.slug || 'default';
+  const prev = cloudGuestSaveQueues.get(key) || Promise.resolve(true);
+  const next = prev
+    .catch(() => true)
+    .then(() => runSaveGuestsToCloud(cust, guestList));
+  cloudGuestSaveQueues.set(key, next);
+  return next;
 };
 
 export const loadBaseUrlFromCloud = async (cust: Customer): Promise<string | null> => {
@@ -1528,21 +1551,27 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     let nextList: InvitedGuest[];
     const finalInputPax = typeof inputMaxGuests === 'number' && inputMaxGuests > 0 ? inputMaxGuests : 2;
     if (editingGuest) {
-      nextList = guests.map((g) =>
-        g.id === editingGuest.id
-          ? {
-              ...g,
-              name: trimmedName,
-              phone: inputIsGroup ? '' : inputPhone.trim(),
-              is_group: inputIsGroup,
-              max_guests: finalInputPax,
-              category: inputCategory,
-              table_id: inputTableId || undefined,
-              event_filter: activeEventFilter ? inputEventFilter : 'all',
-              code: encodeGuestCode(trimmedName, finalInputPax),
-            }
-          : g
-      );
+      nextList = guests.map((g) => {
+        if (g.id !== editingGuest.id) return g;
+        const nextTableId = inputTableId || undefined;
+        const keepSeats =
+          nextTableId &&
+          nextTableId === g.table_id &&
+          finalInputPax === (g.max_guests || 2);
+        return {
+          ...g,
+          name: trimmedName,
+          phone: inputIsGroup ? '' : inputPhone.trim(),
+          is_group: inputIsGroup,
+          max_guests: finalInputPax,
+          category: inputCategory,
+          table_id: nextTableId,
+          seat_indices: keepSeats ? g.seat_indices : undefined,
+          seat_numbers: keepSeats ? g.seat_numbers : undefined,
+          event_filter: activeEventFilter ? inputEventFilter : 'all',
+          code: encodeGuestCode(trimmedName, finalInputPax),
+        };
+      });
       showToast(`Data "${trimmedName}" berhasil diperbarui`, 'success');
     } else {
       const newGuest: InvitedGuest = {
