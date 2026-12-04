@@ -8,6 +8,8 @@ import {
   loadStoredTables,
   saveStoredTables,
   loadStoredFloorElements,
+  loadStoredEventSessions,
+  type EventSessionItem,
   saveSharedConfigToCloud,
   loadSharedConfigFromCloud,
   formatSeatCode,
@@ -57,6 +59,9 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
   const [floorElements, setFloorElements] = useState<FloorElement[]>(() =>
     loadStoredFloorElements(customer)
   );
+  const [eventSessions, setEventSessions] = useState<EventSessionItem[]>(() =>
+    loadStoredEventSessions(customer)
+  );
   const [guests, setGuests] = useState<InvitedGuest[]>(() =>
     loadStoredGuests(customer, userId || undefined)
   );
@@ -89,6 +94,7 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     let isCancelled = false;
     setTables(loadStoredTables(customer));
     setFloorElements(loadStoredFloorElements(customer));
+    setEventSessions(loadStoredEventSessions(customer));
     setGuests(loadStoredGuests(customer, userId || undefined));
 
     const syncData = async () => {
@@ -99,14 +105,28 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
       if (!isCancelled && shared.floorElements) {
         setFloorElements(shared.floorElements);
       }
+      if (!isCancelled && Array.isArray(shared.eventSessions)) {
+        setEventSessions(shared.eventSessions);
+      }
       const cloudGuests = await loadGuestsFromCloud(customer);
       if (!isCancelled && cloudGuests && cloudGuests.length > 0) {
         setGuests(cloudGuests);
       }
     };
     syncData();
+
+    const onSessionsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      const matchId = Boolean(customer.id && detail?.customerId === customer.id);
+      const matchSlug = Boolean(customer.slug && detail?.slug === customer.slug);
+      if (detail?.sessions && (matchId || matchSlug)) {
+        setEventSessions(detail.sessions);
+      }
+    };
+    window.addEventListener('joyever:sessions-updated', onSessionsUpdated);
     return () => {
       isCancelled = true;
+      window.removeEventListener('joyever:sessions-updated', onSessionsUpdated);
     };
   }, [customer.id, customer.slug, userId]);
 
@@ -799,8 +819,11 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
             >
               <option value="all">Semua Sesi</option>
               <option value="Semua Sesi">Semua Sesi</option>
-              <option value="Akad / Pemberkatan">Akad / Pemberkatan</option>
-              <option value="Resepsi">Resepsi</option>
+              {eventSessions.map((s) => (
+                <option key={s.id} value={s.label}>
+                  {s.label}
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -814,6 +837,7 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
           floorElements={floorElements}
           unassignedGuests={unassignedGuests}
           hasGuestCategory={hasGuestCategory}
+          eventSessions={eventSessions}
           filterSession={filterSession}
           onChangeFilterSession={setFilterSession}
           savingStatus={savingStatus}
@@ -1133,12 +1157,20 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
                   </label>
                   <select
                     value={tableSession}
-                    onChange={(e) => setTableSession(e.target.value as any)}
+                    onChange={(e) => setTableSession(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-[#faf6ee] border border-[#ded4be] text-[#0e2c34] font-semibold"
                   >
                     <option value="Semua Sesi">Semua Sesi</option>
-                    <option value="Akad / Pemberkatan">Akad / Pemberkatan</option>
-                    <option value="Resepsi">Resepsi</option>
+                    {eventSessions.map((s) => (
+                      <option key={s.id} value={s.label}>
+                        {s.label}
+                      </option>
+                    ))}
+                    {tableSession &&
+                      tableSession !== 'Semua Sesi' &&
+                      !eventSessions.some((s) => s.label === tableSession) && (
+                        <option value={tableSession}>{tableSession}</option>
+                      )}
                   </select>
                 </div>
 

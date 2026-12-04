@@ -4,6 +4,7 @@ import {
   type TableShape,
   type FloorElement,
   type FloorElementKind,
+  type EventSessionItem,
   formatSeatCode,
   getTableCanvasDimensions,
   findSmartTablePosition,
@@ -50,6 +51,7 @@ interface TableFloorPlanProps {
   floorElements: FloorElement[];
   unassignedGuests: InvitedGuest[];
   hasGuestCategory?: boolean;
+  eventSessions: EventSessionItem[];
   filterSession: string;
   onChangeFilterSession: (session: string) => void;
   savingStatus: 'saved' | 'saving';
@@ -353,6 +355,7 @@ export const TableFloorPlan: React.FC<TableFloorPlanProps> = ({
   floorElements,
   unassignedGuests,
   hasGuestCategory = false,
+  eventSessions,
   filterSession,
   onChangeFilterSession,
   savingStatus,
@@ -1599,8 +1602,11 @@ export const TableFloorPlan: React.FC<TableFloorPlanProps> = ({
             >
               <option value="all">Semua Sesi</option>
               <option value="Semua Sesi">Semua Sesi</option>
-              <option value="Akad / Pemberkatan">Akad / Pemberkatan</option>
-              <option value="Resepsi">Resepsi</option>
+              {eventSessions.map((s) => (
+                <option key={s.id} value={s.label}>
+                  {s.label}
+                </option>
+              ))}
             </select>
           </div>
           <span className="hidden md:inline text-[#b7aa90]">•</span>

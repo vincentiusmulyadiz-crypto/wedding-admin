@@ -17,6 +17,17 @@ export interface FloorElement {
   color?: string;
 }
 
+export interface EventSessionItem {
+  id: string;
+  label: string;
+  code: string; // 'a', 'r', '3', '4', ...
+}
+
+export const DEFAULT_EVENT_SESSIONS: EventSessionItem[] = [
+  { id: 'akad', label: 'Akad / Pemberkatan', code: 'a' },
+  { id: 'reception', label: 'Resepsi', code: 'r' },
+];
+
 export interface WeddingTable {
   id: string;
   code: string; // e.g. 'A1', 'B1', 'C1'
@@ -24,7 +35,7 @@ export interface WeddingTable {
   shape: TableShape; // 'round' = A, 'rect' = B, 'square' = C
   capacity: number;
   category: GuestCategory;
-  session: 'Semua Sesi' | 'Semua Acara' | 'Akad / Pemberkatan' | 'Resepsi';
+  session: string;
   notes?: string;
   x?: number;
   y?: number;
@@ -39,7 +50,7 @@ export interface GuestExtendedMeta {
   seat_numbers?: string; // e.g. 'A1-01, A1-02'
   seat_indices?: number[]; // e.g. [1, 2]
   max_guests?: number;
-  event_filter?: 'all' | 'akad' | 'reception';
+  event_filter?: string;
 }
 
 export const RESERVED_CONFIG_CODE = '__JOYEVER_CONFIG_V1__';
@@ -785,9 +796,136 @@ export async function setCustomerQrCheckinEnabled(
  * Loads shared config (tables + guest extended metadata + feature toggles) from public.guests reserved row
  * or user_metadata so both the couple and Joyever Ushers see the exact same tables & categories.
  */
+export const getEventSessionsStorageKey = (cust: Customer): string =>
+  `event_sessions_v1_${cust.id || cust.slug || 'unknown'}`;
+
+export function loadStoredEventSessions(cust: Customer): EventSessionItem[] {
+  try {
+    const raw = localStorage.getItem(getEventSessionsStorageKey(cust));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed
+          .filter((s) => s && typeof s.id === 'string' && typeof s.label === 'string')
+          .map((s, idx) => ({
+            id: s.id,
+            label: s.label.trim() || `Acara ${idx + 1}`,
+            code: s.code || (idx === 0 ? 'a' : idx === 1 ? 'r' : String(idx + 1)),
+          }));
+      }
+    }
+  } catch {}
+  return DEFAULT_EVENT_SESSIONS;
+}
+
+export function saveStoredEventSessions(cust: Customer, sessions: EventSessionItem[]): void {
+  try {
+    localStorage.setItem(getEventSessionsStorageKey(cust), JSON.stringify(sessions));
+    window.dispatchEvent(
+      new CustomEvent('joyever:sessions-updated', {
+        detail: { customerId: cust.id, slug: cust.slug, sessions },
+      })
+    );
+  } catch {}
+}
+
+export function formatEventFilterParam(
+  filterValue: string | undefined,
+  sessions: EventSessionItem[]
+): string {
+  if (!filterValue || filterValue === 'all') return '';
+  const selectedIds = filterValue
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean);
+  if (selectedIds.length === 0 || selectedIds.length >= sessions.length) return '';
+
+  const codes = selectedIds
+    .map((id) => {
+      const idx = sessions.findIndex((s) => s.id === id);
+      if (idx !== -1) return sessions[idx].code || String(idx + 1);
+      if (id === 'akad') return 'a';
+      if (id === 'reception') return 'r';
+      return id;
+    })
+    .filter(Boolean);
+
+  return codes.length > 0 ? `&e=${codes.join(',')}` : '';
+}
+
+export function formatEventFilterLabel(
+  filterValue: string | undefined,
+  sessions: EventSessionItem[]
+): string {
+  if (!filterValue || filterValue === 'all') return 'Semua Acara';
+  const selectedIds = filterValue
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean);
+  if (selectedIds.length === 0 || selectedIds.length >= sessions.length) return 'Semua Acara';
+
+  const names = selectedIds.map((id) => {
+    const found = sessions.find((s) => s.id === id);
+    if (found) return found.label;
+    if (id === 'akad') return sessions[0]?.label || 'Akad / Pemberkatan';
+    if (id === 'reception') return sessions[1]?.label || 'Resepsi';
+    return id;
+  });
+  return names.join(' & ');
+}
+
+export async function saveEventSessionsToCloud(
+  cust: Customer,
+  sessions: EventSessionItem[]
+): Promise<void> {
+  saveStoredEventSessions(cust, sessions);
+  if (!cust.id || cust.id.includes('demo')) return;
+
+  try {
+    const supabase = getSupabase();
+    let existingRowId: string | null = null;
+    let rawExisting: Record<string, any> = {};
+    try {
+      const { data: row } = await supabase
+        .from('guests')
+        .select('id, phone')
+        .eq('customer_id', cust.id)
+        .eq('code', RESERVED_CONFIG_CODE)
+        .maybeSingle();
+      if (row?.id) existingRowId = row.id;
+      if (row?.phone) {
+        const parsed = JSON.parse(row.phone);
+        if (parsed && typeof parsed === 'object') rawExisting = parsed;
+      }
+    } catch {}
+
+    const payloadStr = JSON.stringify({
+      ...rawExisting,
+      slug: cust.slug || rawExisting.slug,
+      coupleNames: cust.couple_names || rawExisting.coupleNames,
+      eventSessions: sessions,
+      updatedAt: new Date().toISOString(),
+    });
+
+    if (existingRowId) {
+      await supabase.from('guests').update({ phone: payloadStr }).eq('id', existingRowId);
+    } else {
+      await supabase.from('guests').insert({
+        customer_id: cust.id,
+        name: RESERVED_CONFIG_CODE,
+        code: RESERVED_CONFIG_CODE,
+        phone: payloadStr,
+      });
+    }
+  } catch (e) {
+    console.warn('Could not save event sessions to cloud:', e);
+  }
+}
+
 export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
   tables: WeddingTable[] | null;
   floorElements: FloorElement[] | null;
+  eventSessions: EventSessionItem[];
   guestMeta: Record<string, GuestExtendedMeta>;
   qrCheckinEnabled: boolean;
   tableManagementEnabled: boolean;
@@ -796,6 +934,7 @@ export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
 }> {
   let tables: WeddingTable[] | null = null;
   let floorElements: FloorElement[] | null = null;
+  let eventSessions: EventSessionItem[] = loadStoredEventSessions(cust);
   let guestMeta: Record<string, GuestExtendedMeta> = {};
   let qrCheckinEnabled = isQrCheckinEnabled(cust);
   let tableManagementEnabled = isTableManagementEnabled(cust);
@@ -824,6 +963,10 @@ export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
           if (parsed && Array.isArray(parsed.floorElements)) {
             floorElements = parsed.floorElements;
             saveStoredFloorElements(cust, parsed.floorElements);
+          }
+          if (parsed && Array.isArray(parsed.eventSessions) && parsed.eventSessions.length > 0) {
+            eventSessions = parsed.eventSessions;
+            saveStoredEventSessions(cust, parsed.eventSessions);
           }
           if (parsed && parsed.guestMeta && typeof parsed.guestMeta === 'object') {
             guestMeta = parsed.guestMeta;
@@ -909,7 +1052,7 @@ export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
     floorElements = loadStoredFloorElements(cust);
   }
 
-  return { tables, floorElements, guestMeta, qrCheckinEnabled, tableManagementEnabled, guestCategoryEnabled, eventFilterEnabled };
+  return { tables, floorElements, eventSessions, guestMeta, qrCheckinEnabled, tableManagementEnabled, guestCategoryEnabled, eventFilterEnabled };
 }
 
 /**

@@ -20,6 +20,12 @@ import {
   isTableManagementEnabled,
   isGuestCategoryEnabled,
   isEventFilterEnabled,
+  type EventSessionItem,
+  DEFAULT_EVENT_SESSIONS,
+  loadStoredEventSessions,
+  saveEventSessionsToCloud,
+  formatEventFilterParam,
+  formatEventFilterLabel,
 } from '../lib/tableSync';
 import { EntrancePassModal } from './EntrancePassModal';
 import { OnboardingTour, TOUR_START_KEY, type TourStep } from './OnboardingTour';
@@ -140,7 +146,7 @@ export interface InvitedGuest {
   table_id?: string;
   seat_numbers?: string;
   seat_indices?: number[];
-  event_filter?: 'all' | 'akad' | 'reception';
+  event_filter?: string;
   opened_at?: string | null;
 }
 
@@ -894,7 +900,12 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
   const [quickIsCustomPax, setQuickIsCustomPax] = useState<boolean>(false);
   const [quickCategory, setQuickCategory] = useState<GuestCategory>('Reguler');
   const [quickTableId, setQuickTableId] = useState<string>('');
-  const [quickEventFilter, setQuickEventFilter] = useState<'all' | 'akad' | 'reception'>('all');
+  const [quickEventFilter, setQuickEventFilter] = useState<string>('all');
+  const [eventSessions, setEventSessions] = useState<EventSessionItem[]>(() =>
+    loadStoredEventSessions(customer)
+  );
+  const [showEventModal, setShowEventModal] = useState<boolean>(false);
+  const [editingSessions, setEditingSessions] = useState<EventSessionItem[]>([]);
 
   // Active QR Check-In Feature Flag
   const [activeQrCheckin, setActiveQrCheckin] = useState<boolean>(() => {
@@ -951,12 +962,12 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
   const [inputIsCustomPax, setInputIsCustomPax] = useState<boolean>(false);
   const [inputCategory, setInputCategory] = useState<GuestCategory>('Reguler');
   const [inputTableId, setInputTableId] = useState<string>('');
-  const [inputEventFilter, setInputEventFilter] = useState<'all' | 'akad' | 'reception'>('all');
+  const [inputEventFilter, setInputEventFilter] = useState<string>('all');
   const [formError, setFormError] = useState<string | null>(null);
 
   // Batch Import Text & Options
   const [batchText, setBatchText] = useState<string>('');
-  const [batchEventFilter, setBatchEventFilter] = useState<'all' | 'akad' | 'reception'>('all');
+  const [batchEventFilter, setBatchEventFilter] = useState<string>('all');
   const [replaceExisting, setReplaceExisting] = useState<boolean>(false);
 
   // Search & Filter
@@ -977,6 +988,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     const localGuests = loadStoredGuests(customer, userId || undefined);
     setGuests(localGuests);
     setTables(loadStoredTables(customer));
+    setEventSessions(loadStoredEventSessions(customer));
 
     const localUrl = loadStoredBaseUrl(customer, userId || undefined);
     setBaseUrl(localUrl);
@@ -991,6 +1003,9 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
         const sharedConfig = await loadSharedConfigFromCloud(customer);
         if (!isCancelled && typeof sharedConfig.qrCheckinEnabled === 'boolean') {
           setActiveQrCheckin(sharedConfig.qrCheckinEnabled);
+        }
+        if (!isCancelled && Array.isArray(sharedConfig.eventSessions)) {
+          setEventSessions(sharedConfig.eventSessions);
         }
         if (!isCancelled && typeof sharedConfig.eventFilterEnabled === 'boolean') {
           setActiveEventFilter(sharedConfig.eventFilterEnabled);
@@ -1286,10 +1301,9 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
       const separator = effectiveBase.includes('?') ? '&' : '?';
 
       // Link acak kini murni kode rahasia (?c=...) tanpa membocorkan parameter &pax=
-      const eventParam =
-        activeEventFilter && guest.event_filter && guest.event_filter !== 'all'
-          ? (guest.event_filter === 'akad' ? '&e=a' : '&e=r')
-          : '';
+      const eventParam = activeEventFilter
+        ? formatEventFilterParam(guest.event_filter, eventSessions)
+        : '';
 
       // Hanya tambahkan kode kategori singkat (&k=v / &k=vv) bila fitur Kategori Tamu aktif dan bukan Reguler
       const categoryParam =
@@ -1359,7 +1373,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
         passId,
       };
     });
-  }, [guests, tables, baseUrl, previewBaseUrl, existingRsvps, guestOpensMap, linkFormat, codesStorageKey, activeEventFilter, activeGuestCategory]);
+  }, [guests, tables, baseUrl, previewBaseUrl, existingRsvps, guestOpensMap, linkFormat, codesStorageKey, activeEventFilter, activeGuestCategory, eventSessions]);
 
   // Filtered guest list based on search, phone filter, category, and 3-state status
   const filteredGuests = useMemo(() => {
@@ -1507,13 +1521,33 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     showToast('Penempatan meja tamu berhasil diperbarui!', 'success');
   };
 
-  const handleQuickAssignEventFilter = (guestId: string, eventFilter: 'all' | 'akad' | 'reception') => {
+  const handleQuickAssignEventFilter = (guestId: string, eventFilter: string) => {
     const nextList = guests.map((g) =>
       g.id === guestId ? { ...g, event_filter: eventFilter } : g
     );
     updateAndPersistGuests(nextList);
-    const label = eventFilter === 'akad' ? 'Akad Saja' : eventFilter === 'reception' ? 'Resepsi Saja' : 'Keduanya';
+    const label = formatEventFilterLabel(eventFilter, eventSessions);
     showToast(`Tamu diundang ke: "${label}"`, 'success');
+  };
+
+  const handleOpenEventModal = () => {
+    setEditingSessions(eventSessions.map((s) => ({ ...s })));
+    setShowEventModal(true);
+  };
+
+  const handleSaveEventSessions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = editingSessions
+      .map((s, idx) => ({
+        id: s.id || `ev-${idx + 1}-${Date.now()}`,
+        label: s.label.trim() || `Acara ${idx + 1}`,
+        code: s.code || (idx === 0 ? 'a' : idx === 1 ? 'r' : String(idx + 1)),
+      }));
+    if (cleaned.length === 0) return;
+    setEventSessions(cleaned);
+    setShowEventModal(false);
+    await saveEventSessionsToCloud(customer, cleaned);
+    showToast('Daftar acara berhasil disimpan!', 'success');
   };
 
   const handleQuickAssignCategory = (guestId: string, category: GuestCategory) => {
@@ -1938,13 +1972,23 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
             <div className="sm:col-span-2">
               <select
                 value={quickEventFilter}
-                onChange={(e) => setQuickEventFilter(e.target.value as any)}
+                onChange={(e) => {
+                  if (e.target.value === '__CUSTOMIZE__') {
+                    handleOpenEventModal();
+                    return;
+                  }
+                  setQuickEventFilter(e.target.value);
+                }}
                 className="w-full px-2 py-2 rounded-xl bg-[#faf6ee] border border-[#ded4be] text-xs text-[#0e2c34] font-semibold focus:outline-none focus:ring-2 focus:ring-[#0f3b47]"
-                title="Pilihan Acara yang Diundang (Akad / Resepsi / Keduanya)"
+                title="Pilih Acara yang Diundang"
               >
-                <option value="all">Keduanya (Akad & Resepsi)</option>
-                <option value="akad">Akad Saja</option>
-                <option value="reception">Resepsi Saja</option>
+                <option value="all">Semua Acara</option>
+                {eventSessions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+                <option value="__CUSTOMIZE__">+ Ubah / Tambah Acara...</option>
               </select>
             </div>
           )}
@@ -2230,13 +2274,23 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                           <Filter className="w-3 h-3 text-rose-700 shrink-0" />
                           <select
                             value={guest.event_filter || 'all'}
-                            onChange={(e) => handleQuickAssignEventFilter(guest.id, e.target.value as any)}
-                            className="bg-transparent text-[#0e2c34] font-semibold focus:outline-none cursor-pointer text-[11px]"
-                            title="Pilih Acara yang Diundang (Akad / Resepsi / Keduanya)"
+                            onChange={(e) => handleQuickAssignEventFilter(guest.id, e.target.value)}
+                            className="bg-transparent text-[#0e2c34] font-semibold focus:outline-none cursor-pointer text-[11px] max-w-[140px]"
+                            title="Pilih Acara yang Diundang"
                           >
-                            <option value="all">Keduanya</option>
-                            <option value="akad">Akad Saja</option>
-                            <option value="reception">Resepsi Saja</option>
+                            <option value="all">Semua Acara</option>
+                            {eventSessions.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.label}
+                              </option>
+                            ))}
+                            {guest.event_filter &&
+                              guest.event_filter !== 'all' &&
+                              !eventSessions.some((s) => s.id === guest.event_filter) && (
+                                <option value={guest.event_filter}>
+                                  {formatEventFilterLabel(guest.event_filter, eventSessions)}
+                                </option>
+                              )}
                           </select>
                         </div>
                       )}
@@ -2482,12 +2536,22 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                 </label>
                 <select
                   value={batchEventFilter}
-                  onChange={(e) => setBatchEventFilter(e.target.value as any)}
+                  onChange={(e) => {
+                    if (e.target.value === '__CUSTOMIZE__') {
+                      handleOpenEventModal();
+                      return;
+                    }
+                    setBatchEventFilter(e.target.value);
+                  }}
                   className="w-full px-3 py-2 rounded-xl bg-[#fffdfa] border border-[#ded4be] text-xs font-semibold text-[#0e2c34] focus:outline-none focus:ring-2 focus:ring-[#0f3b47]"
                 >
-                  <option value="all">Keduanya (Akad & Resepsi) - Format Standar</option>
-                  <option value="akad">Akad Saja (&e=a) - Tampil Detail Akad</option>
-                  <option value="reception">Resepsi Saja (&e=r) - Tampil Detail Resepsi</option>
+                  <option value="all">Semua Acara (Standar)</option>
+                  {eventSessions.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label} Saja (&e={s.code})
+                    </option>
+                  ))}
+                  <option value="__CUSTOMIZE__">+ Ubah / Tambah Acara...</option>
                 </select>
                 <p className="text-[10px] text-[#52717b] leading-tight">
                   Semua nama tamu yang ditempel sekaligus akan disetel ke pilihan acara ini.
@@ -2716,18 +2780,68 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
               {activeEventFilter && (
                 <div>
-                  <label className="block text-xs font-bold text-[#0e2c34] mb-1">
-                    Pilihan Acara yang Diundang
-                  </label>
-                  <select
-                    value={inputEventFilter}
-                    onChange={(e) => setInputEventFilter(e.target.value as any)}
-                    className="w-full px-3 py-2 rounded-xl bg-[#faf6ee] border border-[#ded4be] text-[#0e2c34] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#0f3b47]"
-                  >
-                    <option value="all">Keduanya (Akad & Resepsi)</option>
-                    <option value="akad">Akad Saja</option>
-                    <option value="reception">Resepsi Saja</option>
-                  </select>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-bold text-[#0e2c34]">
+                      Pilihan Acara yang Diundang
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleOpenEventModal}
+                      className="text-[11px] font-bold text-[#0f3b47] hover:underline"
+                    >
+                      Ubah Nama Acara
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setInputEventFilter('all')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                        !inputEventFilter || inputEventFilter === 'all'
+                          ? 'bg-[#0f3b47] text-white border-[#0f3b47]'
+                          : 'bg-[#faf6ee] text-[#0e2c34] border-[#ded4be] hover:bg-[#f0ebd9]'
+                      }`}
+                    >
+                      Semua Acara
+                    </button>
+                    {eventSessions.map((s) => {
+                      const selectedIds =
+                        !inputEventFilter || inputEventFilter === 'all'
+                          ? []
+                          : inputEventFilter.split(',').map((v) => v.trim()).filter(Boolean);
+                      const isChecked = selectedIds.includes(s.id);
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            if (selectedIds.length === 0) {
+                              setInputEventFilter(s.id);
+                              return;
+                            }
+                            const next = isChecked
+                              ? selectedIds.filter((id) => id !== s.id)
+                              : [...selectedIds, s.id];
+                            if (next.length === 0 || next.length >= eventSessions.length) {
+                              setInputEventFilter('all');
+                            } else {
+                              setInputEventFilter(next.join(','));
+                            }
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                            isChecked
+                              ? 'bg-[#0f3b47] text-white border-[#0f3b47]'
+                              : 'bg-[#faf6ee] text-[#0e2c34] border-[#ded4be] hover:bg-[#f0ebd9]'
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10px] text-[#5e7d87] mt-1">
+                    Bisa pilih 1 acara, beberapa acara sekaligus, atau Semua Acara.
+                  </p>
                 </div>
               )}
 
@@ -2905,6 +3019,116 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                 Tutup & Simpan
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Atur Nama & Daftar Acara */}
+      {showEventModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-[#fffdfa] border border-[#ded4be] rounded-3xl w-full max-w-md p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-[#eee5d4] pb-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0e2c34]">
+                  Atur Nama & Daftar Acara
+                </h3>
+                <p className="text-[11px] text-[#5e7d87]">
+                  Sesuaikan nama acara pernikahan Anda (mis. Acara Adat, Ngunduh Mantu, Ramah Tamah).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEventModal(false)}
+                className="text-[#6d8a93] hover:text-[#0e2c34] p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEventSessions} className="space-y-3 text-xs">
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                {editingSessions.map((sess, idx) => (
+                  <div key={sess.id} className="flex items-center gap-2">
+                    <span className="w-6 text-center font-mono font-bold text-[#5e7d87]">
+                      {idx + 1}.
+                    </span>
+                    <input
+                      type="text"
+                      required
+                      value={sess.label}
+                      onChange={(e) =>
+                        setEditingSessions((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, label: e.target.value } : item
+                          )
+                        )
+                      }
+                      placeholder={`Nama Acara ${idx + 1}`}
+                      className="flex-1 px-3 py-2 rounded-xl bg-[#faf6ee] border border-[#ded4be] text-[#0e2c34] font-semibold focus:outline-none focus:ring-2 focus:ring-[#0f3b47]"
+                    />
+                    {editingSessions.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingSessions((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700"
+                        title="Hapus acara ini"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingSessions((prev) => {
+                      const nextIdx = prev.length + 1;
+                      return [
+                        ...prev,
+                        {
+                          id: `ev-${nextIdx}-${Date.now()}`,
+                          label: `Acara ${nextIdx}`,
+                          code: String(nextIdx),
+                        },
+                      ];
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#f0ebd9] hover:bg-[#e5dec8] text-[#0e2c34] font-bold"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>+ Tambah Acara</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setEditingSessions(DEFAULT_EVENT_SESSIONS.map((s) => ({ ...s })))}
+                  className="text-[11px] font-semibold text-[#5e7d87] hover:text-[#0e2c34] underline"
+                >
+                  Reset ke Akad & Resepsi
+                </button>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#eee5d4]">
+                <button
+                  type="button"
+                  onClick={() => setShowEventModal(false)}
+                  className="px-4 py-2 rounded-xl font-semibold text-[#52717b] hover:bg-[#f0ebd9]"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl font-bold text-white bg-[#0f3b47] hover:bg-[#154e5e]"
+                >
+                  Simpan Acara
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
