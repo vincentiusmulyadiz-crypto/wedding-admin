@@ -29,7 +29,7 @@ import {
 } from '../lib/tableSync';
 import { EntrancePassModal } from './EntrancePassModal';
 import { OnboardingTour, TOUR_START_KEY, type TourStep } from './OnboardingTour';
-import { normalizePhoneNumber, formatPhoneNumber } from '../lib/format';
+import { normalizePhoneNumber, formatPhoneNumber, normalizeLineBreaks } from '../lib/format';
 import { showToast } from '../lib/toast';
 import {
   Copy,
@@ -795,7 +795,7 @@ export const loadWaTemplateFromCloud = async (cust: Customer): Promise<string | 
     const { data: { user } } = await supabase.auth.getUser();
     const meta = user?.user_metadata;
     if (meta?.wa_templates_v3 && typeof meta.wa_templates_v3[custId] === 'string') {
-      return meta.wa_templates_v3[custId];
+      return normalizeLineBreaks(meta.wa_templates_v3[custId]);
     }
   } catch {}
   return null;
@@ -805,6 +805,7 @@ export const saveWaTemplateToCloud = async (cust: Customer, template: string) =>
   try {
     const supabase = getSupabase();
     const custId = getCustomerStorageId(cust);
+    const normalizedTemplate = normalizeLineBreaks(template);
     const { data: { user } } = await supabase.auth.getUser();
     if (user) {
       const meta = user.user_metadata || {};
@@ -817,7 +818,7 @@ export const saveWaTemplateToCloud = async (cust: Customer, template: string) =>
           ...meta,
           wa_templates_v3: {
             ...templatesV3,
-            [custId]: template,
+            [custId]: normalizedTemplate,
           },
         },
       });
@@ -877,7 +878,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
   });
 
   const [waTemplate, setWaTemplate] = useState<string>(() => {
-    return localStorage.getItem(templateStorageKey) || DEFAULT_WA_TEMPLATE;
+    return normalizeLineBreaks(localStorage.getItem(templateStorageKey) || DEFAULT_WA_TEMPLATE);
   });
 
   // Modal & Form States
@@ -993,8 +994,9 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     const localUrl = loadStoredBaseUrl(customer, userId || undefined);
     setBaseUrl(localUrl);
 
-    const localTemplate =
-      localStorage.getItem(currentTemplateKey) || DEFAULT_WA_TEMPLATE;
+    const localTemplate = normalizeLineBreaks(
+      localStorage.getItem(currentTemplateKey) || DEFAULT_WA_TEMPLATE
+    );
     setWaTemplate(localTemplate);
 
     // 2. Sinkronkan dengan Supabase Cloud khusus untuk customer.id ini
@@ -1060,9 +1062,10 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
         const cloudTemplate = await loadWaTemplateFromCloud(customer);
         if (!isCancelled && cloudTemplate) {
-          setWaTemplate(cloudTemplate);
-          localStorage.setItem(currentTemplateKey, cloudTemplate);
-        } else if (localTemplate && localTemplate !== DEFAULT_WA_TEMPLATE) {
+          const normalizedCloud = normalizeLineBreaks(cloudTemplate);
+          setWaTemplate(normalizedCloud);
+          localStorage.setItem(currentTemplateKey, normalizedCloud);
+        } else if (localTemplate && localTemplate !== normalizeLineBreaks(DEFAULT_WA_TEMPLATE)) {
           await saveWaTemplateToCloud(customer, localTemplate);
         }
       } catch (err) {
@@ -1412,7 +1415,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
   // Clipboard Helpers
   const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
+    navigator.clipboard.writeText(normalizeLineBreaks(text));
     setCopiedId(id);
     showToast('Tautan undangan berhasil disalin!', 'success');
     setTimeout(() => setCopiedId(null), 2000);
@@ -1453,7 +1456,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
         return `${g.name}${phoneStr}: ${g.link}`;
       })
       .join('\n\n');
-    navigator.clipboard.writeText(formatted);
+    navigator.clipboard.writeText(normalizeLineBreaks(formatted));
     showToast(
       activeQrCheckin
         ? `Berhasil menyalin ${enrichedGuests.length} tautan undangan & QR Code ke clipboard!`
@@ -1464,10 +1467,13 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
   // WhatsApp Direct Link Generator
   const generateWhatsAppUrl = (name: string, phone: string, link: string) => {
-    const text = waTemplate
-      .replace(/{nama}/g, name)
-      .replace(/{link}/g, link)
-      .replace(/{pasangan}/g, customer.couple_names || 'Pengantin');
+    const cleanGuestName = normalizeLineBreaks(name).trim();
+    const text = normalizeLineBreaks(
+      normalizeLineBreaks(waTemplate)
+        .replace(/\{nama\}|\{tamu[_\s]+undangan\}|\{nama[_\s]+tamu\}/gi, cleanGuestName)
+        .replace(/\{link\}/gi, link)
+        .replace(/\{pasangan\}/gi, customer.couple_names || 'Pengantin')
+    );
 
     const clean = normalizePhoneNumber(phone);
     if (clean) {
@@ -1657,23 +1663,30 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
   // Batch Import Handler
   const handleImportBatch = () => {
-    const lines = batchText
+    const lines = normalizeLineBreaks(batchText)
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
 
     if (lines.length === 0) return;
 
+    const parseQuota = (val?: string) => {
+      if (!val) return 2;
+      const num = parseInt(val.trim(), 10);
+      return isNaN(num) ? 2 : Math.min(Math.max(num, 1), 500);
+    };
+
+    const isLikelyPhone = (val: string) => {
+      const trimmed = val.trim();
+      if (!trimmed || /[a-zA-Z]/.test(trimmed)) return false;
+      const digits = trimmed.replace(/[^0-9]/g, '');
+      return digits.length >= 6;
+    };
+
     const imported: InvitedGuest[] = lines.map((line, idx) => {
       let name = line;
       let phone = '';
       let maxGuests = 2;
-
-      const parseQuota = (val?: string) => {
-        if (!val) return 2;
-        const num = parseInt(val.trim(), 10);
-        return isNaN(num) ? 2 : Math.min(Math.max(num, 1), 500);
-      };
 
       if (line.includes('\t')) {
         const parts = line.split('\t');
@@ -1691,10 +1704,16 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
         phone = parts[1] ? parts[1].trim() : '';
         maxGuests = parseQuota(parts[2]);
       } else if (line.includes(',')) {
-        const parts = line.split(',');
-        name = parts[0].trim();
-        phone = parts[1] ? parts[1].trim() : '';
-        maxGuests = parseQuota(parts[2]);
+        const parts = line.split(',').map((p) => p.trim());
+        // Preserve commas inside guest names/titles (e.g. "Budi Santoso, S.Kom." or "Dr. Andi, M.Si.")
+        // Only peel off trailing quota / phone columns when they actually look like quota/phone.
+        if (parts.length >= 2 && /^\d{1,3}$/.test(parts[parts.length - 1])) {
+          maxGuests = parseQuota(parts.pop());
+        }
+        if (parts.length >= 2 && (parts[parts.length - 1] === '' || isLikelyPhone(parts[parts.length - 1]))) {
+          phone = parts.pop() || '';
+        }
+        name = parts.join(', ').trim();
       }
 
       name = name.replace(/^(\d+[\.\)]\s*|[-•*]\s*)/, '').trim();
@@ -2926,8 +2945,10 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  localStorage.setItem(templateStorageKey, waTemplate);
-                  saveWaTemplateToCloud(customer, waTemplate);
+                  const cleanedTemplate = normalizeLineBreaks(waTemplate);
+                  setWaTemplate(cleanedTemplate);
+                  localStorage.setItem(templateStorageKey, cleanedTemplate);
+                  saveWaTemplateToCloud(customer, cleanedTemplate);
                   setShowTemplateModal(false);
                   showToast('Template pesan WhatsApp disimpan!', 'success');
                 }}

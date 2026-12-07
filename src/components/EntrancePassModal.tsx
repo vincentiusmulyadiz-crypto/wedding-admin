@@ -7,6 +7,7 @@ import {
   encodeGuestCode,
 } from '../lib/guestCode';
 import { getCustomerCoverPhoto, getWeddingEventDetails } from '../lib/tableSync';
+import { normalizeLineBreaks } from '../lib/format';
 
 export interface EntrancePassGuestInfo {
   name: string;
@@ -98,13 +99,13 @@ export const EntrancePassModal: React.FC<EntrancePassModalProps> = ({
   )}`;
 
   const handleCopyLink = () => {
-    navigator.clipboard.writeText(qrTargetUrl);
+    navigator.clipboard.writeText(normalizeLineBreaks(qrTargetUrl));
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
   const handleCopyInvLink = () => {
-    navigator.clipboard.writeText(finalInvitationUrl);
+    navigator.clipboard.writeText(normalizeLineBreaks(finalInvitationUrl));
     setCopiedInvLink(true);
     setTimeout(() => setCopiedInvLink(false), 2000);
   };

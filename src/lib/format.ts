@@ -299,3 +299,15 @@ export function formatPhoneNumber(phone: string | null | undefined): string {
   }
   return raw;
 }
+
+/**
+ * Normalizes line breaks and strips invisible characters so copied/shared text
+ * renders cleanly across iOS and Android (no boxes from U+2028/U+2029/etc.).
+ */
+export function normalizeLineBreaks(text: string | null | undefined): string {
+  if (!text) return '';
+  return text
+    .replace(/[\u200B\uFEFF]/g, '')
+    .replace(/\r\n|\r|\u2028|\u2029|\u000B|\u0085/g, '\n')
+    .replace(/[ \t]+(?=\n|$)/g, '');
+}
