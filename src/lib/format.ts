@@ -311,3 +311,68 @@ export function normalizeLineBreaks(text: string | null | undefined): string {
     .replace(/\r\n|\r|\u2028|\u2029|\u000B|\u0085/g, '\n')
     .replace(/[ \t]+(?=\n|$)/g, '');
 }
+
+function execCommandCopyFallback(text: string): boolean {
+  if (typeof document === 'undefined') return false;
+  const el = document.createElement('textarea');
+  el.value = text;
+  el.setAttribute('readonly', '');
+  el.style.position = 'fixed';
+  el.style.top = '0';
+  el.style.left = '0';
+  el.style.width = '2em';
+  el.style.height = '2em';
+  el.style.padding = '0';
+  el.style.border = 'none';
+  el.style.outline = 'none';
+  el.style.boxShadow = 'none';
+  el.style.background = 'transparent';
+  el.style.opacity = '0';
+  el.style.fontSize = '16px';
+  document.body.appendChild(el);
+
+  let ok = false;
+  try {
+    const isIOS = /ipad|iphone|ipod/i.test(navigator.userAgent || '');
+    if (isIOS) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      if (selection) {
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      el.setSelectionRange(0, text.length);
+    } else {
+      el.focus();
+      el.select();
+      el.setSelectionRange(0, text.length);
+    }
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(el);
+  }
+  return ok;
+}
+
+/**
+ * Copies text to clipboard with fallback for older iOS Safari and In-App WebViews.
+ */
+export async function copyTextSafe(text: string): Promise<boolean> {
+  const clean = normalizeLineBreaks(text);
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
+    try {
+      await navigator.clipboard.writeText(clean);
+      return true;
+    } catch {
+      return execCommandCopyFallback(clean);
+    }
+  }
+  return execCommandCopyFallback(clean);
+}

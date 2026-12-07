@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import type { Customer } from '../types/database';
 import { getSupabase } from '../lib/supabase';
+import { copyTextSafe } from '../lib/format';
 import { formatDateIndonesian } from '../lib/format';
 import {
   isQrCheckinEnabled,
@@ -116,8 +117,9 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
   const [updating, setUpdating] = useState<boolean>(false);
   const [editError, setEditError] = useState<string | null>(null);
 
-  const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
+  const copyToClipboard = async (text: string, id: string) => {
+    const ok = await copyTextSafe(text);
+    if (!ok) return;
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };

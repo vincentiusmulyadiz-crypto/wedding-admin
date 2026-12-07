@@ -29,7 +29,7 @@ import {
 } from '../lib/tableSync';
 import { EntrancePassModal } from './EntrancePassModal';
 import { OnboardingTour, TOUR_START_KEY, type TourStep } from './OnboardingTour';
-import { normalizePhoneNumber, formatPhoneNumber, normalizeLineBreaks } from '../lib/format';
+import { normalizePhoneNumber, formatPhoneNumber, normalizeLineBreaks, copyTextSafe } from '../lib/format';
 import { showToast } from '../lib/toast';
 import {
   Copy,
@@ -1414,14 +1414,18 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
   }, [enrichedGuests]);
 
   // Clipboard Helpers
-  const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(normalizeLineBreaks(text));
+  const copyToClipboard = async (text: string, id: string) => {
+    const ok = await copyTextSafe(text);
+    if (!ok) {
+      showToast('Gagal menyalin otomatis. Silakan tahan teks link untuk menyalin.', 'error');
+      return;
+    }
     setCopiedId(id);
     showToast('Tautan undangan berhasil disalin!', 'success');
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const handleCopyAllLinks = () => {
+  const handleCopyAllLinks = async () => {
     if (enrichedGuests.length === 0) return;
     const rawHost = baseUrl.trim().replace(/^https?:\/\//i, '').split(/[/?#]/)[0].trim();
     const validCustomHost =
@@ -1456,7 +1460,11 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
         return `${g.name}${phoneStr}: ${g.link}`;
       })
       .join('\n\n');
-    navigator.clipboard.writeText(normalizeLineBreaks(formatted));
+    const ok = await copyTextSafe(formatted);
+    if (!ok) {
+      showToast('Gagal menyalin daftar tautan di browser ini.', 'error');
+      return;
+    }
     showToast(
       activeQrCheckin
         ? `Berhasil menyalin ${enrichedGuests.length} tautan undangan & QR Code ke clipboard!`
@@ -2383,7 +2391,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                       <button
                         type="button"
                         onClick={() => copyToClipboard(guest.link, guest.id)}
-                        className="p-2 sm:p-1 -my-1.5 sm:my-0 rounded text-[#52717b] hover:text-[#0e2c34] hover:bg-[#f0ebd9] transition shrink-0 cursor-pointer"
+                        className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 p-2 sm:p-1.5 -my-1.5 sm:my-0 rounded-lg text-[#52717b] hover:text-[#0e2c34] hover:bg-[#f0ebd9] active:bg-[#e5dec8] transition shrink-0 cursor-pointer touch-manipulation inline-flex items-center justify-center"
                         title="Salin tautan ini"
                         aria-label="Salin tautan ini"
                       >
