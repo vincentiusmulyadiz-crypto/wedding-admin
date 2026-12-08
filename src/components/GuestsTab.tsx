@@ -4,6 +4,11 @@ import { getSupabase } from '../lib/supabase';
 import { formatDateTimeIndonesian, getDetailedAttendanceInfo, classifyEventAttendance } from '../lib/format';
 import { decodeGuestCode } from '../lib/guestCode';
 import { loadStoredGuests } from './GuestLinksTab';
+import {
+  loadStoredEventSessions,
+  loadSharedConfigFromCloud,
+  type EventSessionItem,
+} from '../lib/tableSync';
 import { DEMO_ROMEO_JULIET_RSVPS } from '../data/demoData';
 import { exportToCsv } from '../lib/csv';
 import { TableSkeleton } from './Skeleton';
@@ -36,14 +41,7 @@ interface GuestsTabProps {
 const PAGE_SIZE = 25;
 
 export type StatusFilterType = 'all' | 'hadir' | 'tidak_hadir' | 'belum_pasti';
-export type EventFilterType =
-  | 'all'
-  | 'resepsi_saja'
-  | 'akad_saja'
-  | 'adat_saja'
-  | 'resepsi_adat'
-  | 'resepsi_akad'
-  | 'semuanya';
+export type EventFilterType = string;
 
 export const getEventFilterLabel = (val: string): string => {
   switch (val) {
@@ -108,6 +106,48 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
   const [exporting, setExporting] = useState<boolean>(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [groupLookupMap, setGroupLookupMap] = useState<Record<string, string>>({});
+  const [eventSessions, setEventSessions] = useState<EventSessionItem[]>(() =>
+    loadStoredEventSessions(customer)
+  );
+
+  useEffect(() => {
+    let isCancelled = false;
+    setEventSessions(loadStoredEventSessions(customer));
+    loadSharedConfigFromCloud(customer).then((shared) => {
+      if (!isCancelled && Array.isArray(shared.eventSessions)) {
+        setEventSessions(shared.eventSessions);
+      }
+    });
+    const onSessionsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      const matchId = Boolean(customer.id && detail?.customerId === customer.id);
+      const matchSlug = Boolean(customer.slug && detail?.slug === customer.slug);
+      if (detail?.sessions && (matchId || matchSlug)) {
+        setEventSessions(detail.sessions);
+      }
+    };
+    window.addEventListener('joyever:sessions-updated', onSessionsUpdated);
+    return () => {
+      isCancelled = true;
+      window.removeEventListener('joyever:sessions-updated', onSessionsUpdated);
+    };
+  }, [customer]);
+
+  const dynamicEventFilterOptions = React.useMemo(() => {
+    const opts: { key: string; label: string }[] = [{ key: 'all', label: 'Semua' }];
+    eventSessions.forEach((s) => {
+      opts.push({ key: `session:${s.id}`, label: `${s.label} Saja` });
+    });
+    if (eventSessions.length === 2) {
+      opts.push({
+        key: 'semuanya',
+        label: `${eventSessions[0].label} & ${eventSessions[1].label}`,
+      });
+    } else if (eventSessions.length > 2) {
+      opts.push({ key: 'semuanya', label: 'Hadir Semua Acara' });
+    }
+    return opts;
+  }, [eventSessions]);
 
   const getCleanWishText = useCallback((msg: string | null | undefined): string => {
     if (!msg) return '';
@@ -258,7 +298,11 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
   // Client-side filtering & sorting
   const filteredAndSortedRsvps = React.useMemo(() => {
     return allRsvps.filter((r) => {
-      const { badge, eventCategory } = getDetailedAttendanceInfo(r.attendance, r.message);
+      const { badge, eventCategory, matchedSessionIds } = getDetailedAttendanceInfo(
+        r.attendance,
+        r.message,
+        eventSessions
+      );
 
       // 1. Status Filter: 'all' | 'hadir' | 'tidak_hadir' | 'belum_pasti'
       if (primaryStatusFilter !== 'all') {
@@ -267,10 +311,14 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
         }
       }
 
-      // 2. Jenis Kehadiran Filter: 'all' | 'resepsi_saja' | 'akad_saja' | 'adat_saja' | 'resepsi_adat' | 'resepsi_akad' | 'semuanya'
+      // 2. Jenis Kehadiran Filter
       if (eventFilter !== 'all') {
-        // If an event filter is chosen, the guest must match that event category
-        if (eventCategory !== eventFilter) {
+        if (eventFilter.startsWith('session:')) {
+          const targetId = eventFilter.slice('session:'.length);
+          if (!(matchedSessionIds.length === 1 && matchedSessionIds[0] === targetId)) {
+            return false;
+          }
+        } else if (eventCategory !== eventFilter) {
           return false;
         }
       }
@@ -288,8 +336,12 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
 
       return true;
     }).sort((a, b) => {
-      const { badge: badgeA, eventCategory: catA } = getDetailedAttendanceInfo(a.attendance, a.message);
-      const { badge: badgeB, eventCategory: catB } = getDetailedAttendanceInfo(b.attendance, b.message);
+      const infoA = getDetailedAttendanceInfo(a.attendance, a.message, eventSessions);
+      const infoB = getDetailedAttendanceInfo(b.attendance, b.message, eventSessions);
+      const badgeA = infoA.badge;
+      const badgeB = infoB.badge;
+      const catA = infoA.eventCategory;
+      const catB = infoB.eventCategory;
 
       switch (sortBy) {
         case 'created_at-desc':
@@ -320,42 +372,24 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
         }
 
         // Sorting Jenis Kehadiran
-        case 'event-resepsi-first': {
-          const isA = catA === 'resepsi_saja' ? 0 : 1;
-          const isB = catB === 'resepsi_saja' ? 0 : 1;
-          return isA - isB;
-        }
-        case 'event-akad-first': {
-          const isA = catA === 'akad_saja' ? 0 : 1;
-          const isB = catB === 'akad_saja' ? 0 : 1;
-          return isA - isB;
-        }
-        case 'event-adat-first': {
-          const isA = catA === 'adat_saja' ? 0 : 1;
-          const isB = catB === 'adat_saja' ? 0 : 1;
-          return isA - isB;
-        }
-        case 'event-resepsi_adat-first': {
-          const isA = catA === 'resepsi_adat' ? 0 : 1;
-          const isB = catB === 'resepsi_adat' ? 0 : 1;
-          return isA - isB;
-        }
-        case 'event-resepsi_akad-first': {
-          const isA = catA === 'resepsi_akad' ? 0 : 1;
-          const isB = catB === 'resepsi_akad' ? 0 : 1;
-          return isA - isB;
-        }
         case 'event-semuanya-first': {
           const isA = catA === 'semuanya' ? 0 : 1;
           const isB = catB === 'semuanya' ? 0 : 1;
           return isA - isB;
         }
 
-        default:
+        default: {
+          if (sortBy.startsWith('event-session:') && sortBy.endsWith('-first')) {
+            const targetId = sortBy.slice('event-session:'.length, -'-first'.length);
+            const isA = infoA.matchedSessionIds.length === 1 && infoA.matchedSessionIds[0] === targetId ? 0 : 1;
+            const isB = infoB.matchedSessionIds.length === 1 && infoB.matchedSessionIds[0] === targetId ? 0 : 1;
+            return isA - isB;
+          }
           return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+        }
       }
     });
-  }, [allRsvps, primaryStatusFilter, eventFilter, searchQuery, sortBy]);
+  }, [allRsvps, primaryStatusFilter, eventFilter, searchQuery, sortBy, eventSessions]);
 
   const totalCount = filteredAndSortedRsvps.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
@@ -546,7 +580,7 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
       const exportItems = filteredAndSortedRsvps;
 
       const rowsData = exportItems.map((item) => {
-        const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message);
+        const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message, eventSessions);
         const statusLabel = eventDetail ? `${badge.label} (${eventDetail})` : badge.label;
         return [
           item.created_at,
@@ -689,12 +723,13 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
                       <option value="status-belum-first">Belum Pasti Dulu</option>
                     </optgroup>
                     <optgroup label="Prioritas Jenis Kehadiran">
-                      <option value="event-resepsi-first">Resepsi Saja Dulu</option>
-                      <option value="event-akad-first">Akad Saja Dulu</option>
-                      <option value="event-adat-first">Adat Saja Dulu</option>
-                      <option value="event-resepsi_adat-first">Resepsi & Adat Dulu</option>
-                      <option value="event-resepsi_akad-first">Resepsi & Akad Dulu</option>
-                      <option value="event-semuanya-first">Hadir Semua Acara Dulu</option>
+                      {dynamicEventFilterOptions
+                        .filter((o) => o.key !== 'all')
+                        .map((o) => (
+                          <option key={o.key} value={`event-${o.key}-first`}>
+                            {o.label} Dulu
+                          </option>
+                        ))}
                     </optgroup>
                   </select>
                 </div>
@@ -708,12 +743,13 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
                     className="w-full py-2 sm:py-1.5 px-3 sm:px-2.5 rounded-xl bg-[#faf6ee] border border-[#ded4be] text-xs text-[#0e2c34] focus:outline-none focus:ring-1 focus:ring-[#0f3b47]"
                   >
                     <option value="all">Semua Jenis Kehadiran</option>
-                    <option value="resepsi_saja">Resepsi Saja (Termasuk Reservation)</option>
-                    <option value="akad_saja">Akad Saja</option>
-                    <option value="adat_saja">Adat Saja</option>
-                    <option value="resepsi_adat">Resepsi & Adat</option>
-                    <option value="resepsi_akad">Resepsi & Akad</option>
-                    <option value="semuanya">Hadir Semua Acara</option>
+                    {dynamicEventFilterOptions
+                      .filter((o) => o.key !== 'all')
+                      .map((o) => (
+                        <option key={o.key} value={o.key}>
+                          {o.label}
+                        </option>
+                      ))}
                   </select>
                 </div>
 
@@ -797,12 +833,13 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
             >
               <option value="all">Semua Status Kehadiran</option>
               <option value="hadir">Hadir (Semua Kategori)</option>
-              <option value="event-semuanya">-- Hadir: Semua Acara</option>
-              <option value="event-resepsi_saja">-- Hadir: Resepsi Saja</option>
-              <option value="event-akad_saja">-- Hadir: Akad Saja</option>
-              <option value="event-adat_saja">-- Hadir: Adat Saja</option>
-              <option value="event-resepsi_adat">-- Hadir: Resepsi & Adat</option>
-              <option value="event-resepsi_akad">-- Hadir: Resepsi & Akad</option>
+              {dynamicEventFilterOptions
+                .filter((o) => o.key !== 'all')
+                .map((o) => (
+                  <option key={o.key} value={`event-${o.key}`}>
+                    -- Hadir: {o.label}
+                  </option>
+                ))}
               <option value="tidak_hadir">Tidak Hadir</option>
               <option value="belum_pasti">Belum Pasti</option>
             </select>
@@ -869,20 +906,10 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
           </div>
         </div>
 
-        {/* Filter Cepat Jenis Kehadiran (Resepsi Saja, Akad Saja, Adat Saja, Resepsi dan Adat, Resepsi dan Akad, Hadir Semua Acara) */}
+        {/* Filter Cepat Jenis Kehadiran Dinamis sesuai Daftar Acara Akun */}
         <div className="pt-2 border-t border-[#eee5d4] flex items-center gap-1.5 flex-wrap">
           <span className="text-[11px] font-bold text-[#52717b] mr-1">Jenis Kehadiran:</span>
-          {(
-            [
-              { key: 'all', label: 'Semua' },
-              { key: 'resepsi_saja', label: 'Resepsi Saja' },
-              { key: 'akad_saja', label: 'Akad Saja' },
-              { key: 'adat_saja', label: 'Adat Saja' },
-              { key: 'resepsi_adat', label: 'Resepsi & Adat' },
-              { key: 'resepsi_akad', label: 'Resepsi & Akad' },
-              { key: 'semuanya', label: 'Hadir Semua Acara' },
-            ] as { key: EventFilterType; label: string }[]
-          ).map((item) => {
+          {dynamicEventFilterOptions.map((item) => {
             const isActive = eventFilter === item.key;
             return (
               <button
@@ -956,7 +983,7 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
               </thead>
               <tbody className="divide-y divide-[#eee5d4]">
                 {paginatedRsvps.map((item) => {
-                  const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message);
+                  const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message, eventSessions);
                   const groupBadge = resolveGroupBadge(item);
                   const cleanWish = getCleanWishText(item.message);
                   return (
@@ -1044,7 +1071,7 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
           {/* Mobile Stacked Cards View */}
           <div className="md:hidden space-y-3">
             {paginatedRsvps.map((item) => {
-              const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message);
+              const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message, eventSessions);
               const groupBadge = resolveGroupBadge(item);
               const cleanWish = getCleanWishText(item.message);
               return (
@@ -1201,7 +1228,8 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
               {(() => {
                 const { badge, eventDetail } = getDetailedAttendanceInfo(
                   selectedGuest.attendance,
-                  selectedGuest.message
+                  selectedGuest.message,
+                  eventSessions
                 );
                 return (
                   <div className="p-4 rounded-2xl bg-[#faf6ee] border border-[#ded4be] space-y-3">
