@@ -24,7 +24,7 @@ export interface EventSessionItem {
 }
 
 export const DEFAULT_EVENT_SESSIONS: EventSessionItem[] = [
-  { id: 'akad', label: 'Akad / Pemberkatan', code: 'a' },
+  { id: 'akad', label: 'Akad', code: 'a' },
   { id: 'reception', label: 'Resepsi', code: 'r' },
 ];
 
