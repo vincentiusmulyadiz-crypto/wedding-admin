@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import type { Customer } from '../types/database';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import type { Customer, Rsvp } from '../types/database';
+import { getSupabase } from '../lib/supabase';
+import { buildSeatNeeds, guestFitsTableSession, type SeatNeed } from '../lib/seating';
 import {
   type WeddingTable,
   type TableShape,
@@ -23,7 +25,8 @@ import {
   type InvitedGuest,
   loadStoredGuests,
   saveGuestsForCustomer,
-  saveGuestsToCloud,
+  saveSeatingToCloud,
+  enqueueCloudSave,
   loadGuestsFromCloud,
 } from './GuestLinksTab';
 import { showToast } from '../lib/toast';
@@ -42,7 +45,19 @@ import {
   LayoutGrid,
   Users,
   Wand2,
+  Printer,
+  RefreshCw,
 } from 'lucide-react';
+
+const STATUS_LABEL: Record<SeatNeed['status'], string> = {
+  hadir: 'Hadir',
+  tidak_hadir: 'Tidak hadir',
+  belum_pasti: 'Belum pasti',
+  belum_rsvp: 'Belum RSVP',
+};
+
+const escapeHtml = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 interface TableManagementTabProps {
   customer: Customer;
@@ -68,7 +83,14 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
   const [viewMode, setViewMode] = useState<'floor' | 'cards'>(() =>
     typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'floor' : 'cards'
   );
-  const [savingStatus, setSavingStatus] = useState<'saved' | 'saving'>('saved');
+  const [savingStatus, setSavingStatus] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [rsvps, setRsvps] = useState<Rsvp[]>([]);
+  const [autoPlan, setAutoPlan] = useState<{
+    patches: Map<string, { table_id: string; seat_indices: number[]; seat_numbers: string }>;
+    placed: number;
+    leftover: string[];
+    skippedDeclined: number;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterSession, setFilterSession] = useState<string>('all');
 
@@ -130,6 +152,42 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     };
   }, [customer.id, customer.slug, userId]);
 
+  // RSVP dibaca (tidak diubah) agar jumlah kursi mengikuti konfirmasi hadir
+  const fetchRsvps = useCallback(async () => {
+    if (!customer.id || customer.id.includes('demo')) return;
+    const { data, error } = await getSupabase()
+      .from('rsvps')
+      .select('id, name, guest_param, attendance, guests, created_at')
+      .eq('customer_id', customer.id);
+    if (!error && Array.isArray(data)) setRsvps(data as Rsvp[]);
+  }, [customer.id]);
+
+  useEffect(() => {
+    fetchRsvps();
+    const onVisible = () => document.visibilityState === 'visible' && fetchRsvps();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [fetchRsvps]);
+
+  const seatNeeds = useMemo(() => {
+    let savedCodes: Record<string, string> = {};
+    try {
+      savedCodes = JSON.parse(localStorage.getItem(`guest_codes_${customer.id}`) || '{}');
+    } catch {}
+    return buildSeatNeeds(guests, rsvps, savedCodes);
+  }, [guests, rsvps, customer.id]);
+
+  /** Kursi yang dibutuhkan tamu: jumlah hadir RSVP, atau jatah undangan bila belum RSVP. */
+  const paxOf = (g: InvitedGuest) =>
+    seatNeeds.get(g.id)?.pax ?? (g.max_guests && g.max_guests > 0 ? g.max_guests : 2);
+
+  const freeSeatCount = (tbl: WeddingTable, ignoreIds?: Set<string>) => {
+    const occ = getOccupiedSeatsForTable(tbl.id, guests, ignoreIds);
+    let free = 0;
+    for (let s = 1; s <= tbl.capacity; s++) if (!occ.has(s)) free++;
+    return free;
+  };
+
   const persistTablesAndGuests = async (
     nextTables: WeddingTable[],
     nextGuests: InvitedGuest[],
@@ -141,8 +199,9 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     setSavingStatus('saving');
     saveStoredTables(customer, nextTables);
     saveGuestsForCustomer(customer, nextGuests, userId || undefined);
-    await saveGuestsToCloud(customer, nextGuests);
-    setSavingStatus('saved');
+    const ok = await saveSeatingToCloud(customer, nextTables, nextGuests);
+    setSavingStatus(ok ? 'saved' : 'error');
+    if (!ok) showToast('Gagal menyimpan ke akun. Cek koneksi internet lalu coba lagi.', 'error');
   };
 
   const handleCommitLayout = async (
@@ -152,8 +211,11 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     setTables(nextTables);
     setFloorElements(nextElements);
     setSavingStatus('saving');
-    await saveSharedConfigToCloud(customer, nextTables, undefined, nextElements);
-    setSavingStatus('saved');
+    const ok = await enqueueCloudSave(customer, () =>
+      saveSharedConfigToCloud(customer, nextTables, undefined, nextElements)
+    );
+    setSavingStatus(ok ? 'saved' : 'error');
+    if (!ok) showToast('Gagal menyimpan denah ke akun. Cek koneksi internet lalu coba lagi.', 'error');
   };
 
   const handleQuickAddTable = async (
@@ -181,7 +243,19 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     showToast(`Meja ${code} (${capacity} kursi) ditambahkan ke denah.`, 'success');
   };
 
+  /** Nomor kursi tertinggi yang sedang dipakai di meja (0 jika kosong). */
+  const highestUsedSeat = (tableId: string) =>
+    Math.max(0, ...getOccupiedSeatsForTable(tableId, guests));
+
   const handleUpdateTableCapacity = async (tableId: string, nextCapacity: number) => {
+    const used = highestUsedSeat(tableId);
+    if (nextCapacity < used) {
+      showToast(
+        `Kursi nomor ${used} masih terisi. Pindahkan tamunya dulu sebelum mengurangi kursi.`,
+        'error'
+      );
+      return;
+    }
     const nextTables = tables.map((t) =>
       t.id === tableId ? { ...t, capacity: nextCapacity } : t
     );
@@ -223,8 +297,15 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     const tableB = tables.find((t) => t.id === guestB.table_id);
     if (!tableA || !tableB) return;
 
-    const paxA = guestA.max_guests && guestA.max_guests > 0 ? guestA.max_guests : 2;
-    const paxB = guestB.max_guests && guestB.max_guests > 0 ? guestB.max_guests : 2;
+    const paxA = paxOf(guestA);
+    const paxB = paxOf(guestB);
+    if (paxA === 0 || paxB === 0) {
+      showToast(
+        `${paxA === 0 ? guestA.name : guestB.name} menjawab tidak hadir. Lepas dari meja, jangan ditukar.`,
+        'info'
+      );
+      return;
+    }
     const startA = guestA.seat_indices?.[0] || 1;
     const startB = guestB.seat_indices?.[0] || 1;
 
@@ -234,6 +315,12 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     const sameTableExtra = tableA.id === tableB.id ? new Set(allocA.indices) : undefined;
     const occA = getOccupiedSeatsForTable(tableA.id, guests, ignore, sameTableExtra);
     const allocB = allocateTableSeats(tableA, paxB, occA, startA);
+
+    // Jangan tukar bila salah satu tamu jadi duduk di kursi "lebih" (melebihi kapasitas meja)
+    if (allocA.indices.some((s) => s > tableB.capacity) || allocB.indices.some((s) => s > tableA.capacity)) {
+      showToast('Tidak bisa ditukar: jumlah orangnya berbeda dan kursinya tidak cukup.', 'error');
+      return;
+    }
 
     const nextGuests = guests.map((g) => {
       if (g.id === guestA.id) {
@@ -303,7 +390,24 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     const code = tableName.trim() || autoCode;
 
     let nextTables: WeddingTable[];
+    let nextGuests = guests;
     if (editingTable) {
+      const used = highestUsedSeat(editingTable.id);
+      if (tableCapacity < used) {
+        showToast(
+          `Kursi nomor ${used} masih terisi. Pindahkan tamunya dulu sebelum mengurangi kursi.`,
+          'error'
+        );
+        return;
+      }
+      // Nama/kode meja berubah: perbarui kode kursi tamu (mis. A1-01 → A5-01) agar Entrance Pass tidak basi
+      if (code !== (editingTable.code || editingTable.name)) {
+        nextGuests = guests.map((g) =>
+          g.table_id === editingTable.id && Array.isArray(g.seat_indices) && g.seat_indices.length > 0
+            ? { ...g, seat_numbers: g.seat_indices.map((s) => formatSeatCode(code, s)).join(', ') }
+            : g
+        );
+      }
       nextTables = tables.map((t) =>
         t.id === editingTable.id
           ? {
@@ -339,14 +443,17 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     }
 
     setShowTableModal(false);
-    await persistTablesAndGuests(nextTables, guests);
+    await persistTablesAndGuests(nextTables, nextGuests);
   };
 
   const handleDeleteTable = async (tbl: WeddingTable) => {
     if (!window.confirm(`Hapus "${tbl.name}"? Tamu di meja ini akan dilepas dari meja.`)) return;
     const nextTables = tables.filter((t) => t.id !== tbl.id);
+    // Lepas juga nomor kursinya agar Entrance Pass tidak menampilkan kursi dari meja yang sudah dihapus
     const nextGuests = guests.map((g) =>
-      g.table_id === tbl.id ? { ...g, table_id: undefined } : g
+      g.table_id === tbl.id
+        ? { ...g, table_id: undefined, seat_indices: undefined, seat_numbers: undefined }
+        : g
     );
     await persistTablesAndGuests(nextTables, nextGuests);
     showToast(`Meja "${tbl.name}" telah dihapus.`, 'info');
@@ -358,8 +465,24 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     preferredStartSeat?: number
   ) => {
     const targetGuest = guests.find((g) => g.id === guestId);
-    const pax = targetGuest?.max_guests && targetGuest.max_guests > 0 ? targetGuest.max_guests : 2;
+    if (!targetGuest) return;
+    const pax = paxOf(targetGuest);
     const targetTable = tableId ? tables.find((t) => t.id === tableId) : undefined;
+
+    if (targetTable) {
+      if (pax === 0) {
+        showToast(`${targetGuest.name} menjawab tidak hadir, jadi tidak perlu kursi.`, 'info');
+        return;
+      }
+      const free = freeSeatCount(targetTable, new Set([guestId]));
+      if (free < pax) {
+        showToast(
+          `Meja ${targetTable.code || targetTable.name} hanya sisa ${free} kursi, ${targetGuest.name} butuh ${pax}.`,
+          'error'
+        );
+        return;
+      }
+    }
 
     let assignedIndices: number[] | undefined;
     let assignedSeatNumbers: string | undefined;
@@ -389,7 +512,8 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     }
   };
 
-  const handleAutoAssignGuests = async () => {
+  // Langkah 1: susun rencana (belum disimpan) lalu tampilkan pratinjau
+  const handleAutoAssignGuests = () => {
     if (tables.length === 0) {
       showToast('Tambahkan minimal 1 meja dulu (atau pilih Template Denah).', 'info');
       return;
@@ -397,90 +521,171 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     const pending = guests.filter(
       (g) => !g.table_id || !tables.some((t) => t.id === g.table_id)
     );
-    if (pending.length === 0) {
-      showToast('Semua tamu sudah mendapat meja.', 'info');
+    const skippedDeclined = pending.filter((g) => paxOf(g) === 0).length;
+    const toPlace = pending.filter((g) => paxOf(g) > 0);
+    if (toPlace.length === 0) {
+      showToast('Semua tamu yang hadir sudah mendapat meja.', 'info');
       return;
     }
 
-    // Track occupied 1-based seats per table using shared helper
     const occupiedByTable = new Map<string, Set<number>>();
-    tables.forEach((t) =>
-      occupiedByTable.set(t.id, getOccupiedSeatsForTable(t.id, guests))
-    );
-
+    tables.forEach((t) => occupiedByTable.set(t.id, getOccupiedSeatsForTable(t.id, guests)));
     const getFreeSeats = (tbl: WeddingTable) => {
       const occ = occupiedByTable.get(tbl.id)!;
       const free: number[] = [];
-      for (let s = 1; s <= tbl.capacity; s++) {
-        if (!occ.has(s)) free.push(s);
-      }
+      for (let s = 1; s <= tbl.capacity; s++) if (!occ.has(s)) free.push(s);
       return free;
     };
 
-    let placedCount = 0;
-    const assignments = new Map<
-      string,
-      { table_id: string; seat_indices: number[]; seat_numbers: string }
-    >();
-
-    // Sort priority: VVIP -> VIP -> Reguler if category enabled
+    // Prioritas VVIP -> VIP -> Reguler bila kategori aktif; rombongan besar dulu agar tidak terpecah sisa kursi
     const catRank = (c?: string) => (c === 'VVIP' ? 0 : c === 'VIP' ? 1 : 2);
-    const orderedPending = hasGuestCategory
-      ? [...pending].sort((a, b) => catRank(a.category) - catRank(b.category))
-      : pending;
+    const ordered = [...toPlace].sort(
+      (a, b) =>
+        (hasGuestCategory ? catRank(a.category) - catRank(b.category) : 0) || paxOf(b) - paxOf(a)
+    );
 
-    for (const guest of orderedPending) {
-      const pax = guest.max_guests && guest.max_guests > 0 ? guest.max_guests : 2;
-      const candidateTables = hasGuestCategory
+    const patches = new Map<string, { table_id: string; seat_indices: number[]; seat_numbers: string }>();
+    const leftover: string[] = [];
+    for (const guest of ordered) {
+      const pax = paxOf(guest);
+      // Hanya meja yang sesinya cocok dengan undangan tamu (mis. tamu Akad tidak ke meja khusus Resepsi)
+      const fitting = tables.filter((t) => guestFitsTableSession(guest.event_filter, t, eventSessions));
+      const candidates = hasGuestCategory
         ? [
-            ...tables.filter((t) => t.category === (guest.category || 'Reguler')),
-            ...tables.filter((t) => t.category !== (guest.category || 'Reguler')),
+            ...fitting.filter((t) => t.category === (guest.category || 'Reguler')),
+            ...fitting.filter((t) => t.category !== (guest.category || 'Reguler')),
           ]
-        : tables;
-
-      let chosenTable: WeddingTable | null = null;
-      let chosenSeats: number[] = [];
-
-      for (const tbl of candidateTables) {
-        const free = getFreeSeats(tbl);
-        if (free.length >= pax) {
-          chosenTable = tbl;
-          chosenSeats = free.slice(0, pax);
-          break;
-        }
+        : fitting;
+      const tbl = candidates.find((t) => getFreeSeats(t).length >= pax);
+      if (!tbl) {
+        leftover.push(guest.name);
+        continue;
       }
-
-      if (chosenTable && chosenSeats.length > 0) {
-        const occ = occupiedByTable.get(chosenTable.id)!;
-        chosenSeats.forEach((s) => occ.add(s));
-        const code = chosenTable.code || chosenTable.name || 'A1';
-        assignments.set(guest.id, {
-          table_id: chosenTable.id,
-          seat_indices: chosenSeats,
-          seat_numbers: chosenSeats.map((s) => formatSeatCode(code, s)).join(', '),
-        });
-        placedCount++;
-      }
+      const seats = getFreeSeats(tbl).slice(0, pax);
+      seats.forEach((s) => occupiedByTable.get(tbl.id)!.add(s));
+      const code = tbl.code || tbl.name || 'A1';
+      patches.set(guest.id, {
+        table_id: tbl.id,
+        seat_indices: seats,
+        seat_numbers: seats.map((s) => formatSeatCode(code, s)).join(', '),
+      });
     }
 
-    if (placedCount === 0) {
-      showToast('Kursi di semua meja penuh. Tambah meja atau perbesar kapasitas kursi.', 'info');
+    if (patches.size === 0) {
+      showToast('Kursi di meja yang cocok sudah penuh. Tambah meja atau perbesar kapasitas kursi.', 'info');
       return;
     }
+    setAutoPlan({ patches, placed: patches.size, leftover, skippedDeclined });
+  };
 
+  // Langkah 2: simpan setelah pengguna menekan "Terapkan"
+  const applyAutoPlan = async () => {
+    if (!autoPlan) return;
+    const { patches, placed } = autoPlan;
+    setAutoPlan(null);
     const nextGuests = guests.map((g) => {
-      const patch = assignments.get(g.id);
+      const patch = patches.get(g.id);
       return patch ? { ...g, ...patch } : g;
     });
-
     await persistTablesAndGuests(tables, nextGuests);
-    const leftover = pending.length - placedCount;
+    showToast(`${placed} tamu berhasil ditempatkan otomatis ke meja!`, 'success');
+  };
+
+  // Rapikan kursi agar sesuai RSVP terbaru: lepas tamu yang tidak hadir, kurangi/tambah kursi sesuai jumlah hadir
+  const rsvpAdjustments = useMemo(() => {
+    const items: { guest: InvitedGuest; from: number; to: number }[] = [];
+    guests.forEach((g) => {
+      if (!g.table_id || !tables.some((t) => t.id === g.table_id)) return;
+      const need = seatNeeds.get(g.id);
+      if (!need || (need.status !== 'hadir' && need.status !== 'tidak_hadir')) return;
+      const held = Array.isArray(g.seat_indices) && g.seat_indices.length > 0 ? g.seat_indices.length : need.quota;
+      if (held !== need.pax) items.push({ guest: g, from: held, to: need.pax });
+    });
+    return items;
+  }, [guests, tables, seatNeeds]);
+
+  const handleApplyRsvpAdjustments = async () => {
+    if (rsvpAdjustments.length === 0) return;
+    let working = guests;
+    let grownFail = 0;
+    for (const { guest, to } of rsvpAdjustments) {
+      const tbl = tables.find((t) => t.id === guest.table_id)!;
+      const code = tbl.code || tbl.name || 'A1';
+      const current = working.find((g) => g.id === guest.id)!;
+      let indices: number[] | undefined;
+      if (to === 0) {
+        indices = undefined;
+      } else {
+        const held = [...(current.seat_indices || [])].sort((a, b) => a - b);
+        if (held.length >= to) {
+          indices = held.slice(0, to);
+        } else {
+          const occ = getOccupiedSeatsForTable(tbl.id, working, new Set([guest.id]));
+          held.forEach((s) => occ.add(s));
+          const extra: number[] = [];
+          for (let s = 1; s <= tbl.capacity && held.length + extra.length < to; s++) if (!occ.has(s)) extra.push(s);
+          if (held.length + extra.length < to) {
+            grownFail++;
+            continue; // meja tidak cukup: biarkan apa adanya, tamu ini perlu dipindah manual
+          }
+          indices = [...held, ...extra].sort((a, b) => a - b);
+        }
+      }
+      working = working.map((g) =>
+        g.id === guest.id
+          ? indices
+            ? { ...g, seat_indices: indices, seat_numbers: indices.map((s) => formatSeatCode(code, s)).join(', ') }
+            : { ...g, table_id: undefined, seat_indices: undefined, seat_numbers: undefined }
+          : g
+      );
+    }
+    await persistTablesAndGuests(tables, working);
     showToast(
-      leftover > 0
-        ? `${placedCount} tamu ditempatkan otomatis (${leftover} tamu belum muat — tambah meja lagi).`
-        : `${placedCount} tamu berhasil ditempatkan otomatis ke meja!`,
-      'success'
+      grownFail > 0
+        ? `Kursi disesuaikan. ${grownFail} tamu butuh kursi tambahan tapi mejanya penuh — pindahkan manual.`
+        : 'Kursi sudah disesuaikan dengan RSVP terbaru.',
+      grownFail > 0 ? 'info' : 'success'
     );
+  };
+
+  // Daftar tamu per meja yang siap dicetak / disimpan PDF untuk penerima tamu & WO
+  const handlePrintSeating = () => {
+    if (tables.length === 0) {
+      showToast('Belum ada meja untuk dicetak.', 'info');
+      return;
+    }
+    const win = window.open('', '_blank');
+    if (!win) {
+      showToast('Pop-up diblokir browser. Izinkan pop-up untuk mencetak.', 'error');
+      return;
+    }
+    const sections = tables
+      .map((tbl) => {
+        const code = tbl.code || tbl.name;
+        const seated = guests
+          .filter((g) => g.table_id === tbl.id)
+          .map((g) => ({ g, seats: [...(g.seat_indices || [])].sort((a, b) => a - b) }))
+          .sort((a, b) => (a.seats[0] || 999) - (b.seats[0] || 999));
+        const used = seated.reduce((n, s) => n + (s.seats.length || paxOf(s.g)), 0);
+        const rows = seated.length
+          ? seated
+              .map(
+                ({ g, seats }) =>
+                  `<tr><td>${escapeHtml(g.seat_numbers || seats.map((s) => formatSeatCode(code, s)).join(', ') || '-')}</td><td>${escapeHtml(g.name)}</td><td>${seats.length || paxOf(g)}</td><td>${STATUS_LABEL[seatNeeds.get(g.id)?.status || 'belum_rsvp']}</td></tr>`
+              )
+              .join('')
+          : '<tr><td colspan="4" class="empty">Belum ada tamu</td></tr>';
+        return `<section><h2>Meja ${escapeHtml(code)}${tbl.notes ? ` <small>${escapeHtml(tbl.notes)}</small>` : ''}</h2><p>${used}/${tbl.capacity} kursi · ${escapeHtml(tbl.session || 'Semua Sesi')}${hasGuestCategory ? ` · ${escapeHtml(tbl.category)}` : ''}</p><table><thead><tr><th>Kursi</th><th>Nama Tamu</th><th>Orang</th><th>RSVP</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+      })
+      .join('');
+    win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Daftar Meja - ${escapeHtml(customer.couple_names || '')}</title><style>
+      body{font-family:system-ui,sans-serif;color:#0e2c34;margin:24px}h1{font-size:20px;margin:0 0 4px}
+      .sub{color:#52717b;font-size:12px;margin:0 0 20px}section{break-inside:avoid;margin-bottom:22px}
+      h2{font-size:15px;margin:0}h2 small{font-weight:normal;color:#52717b}section>p{font-size:11px;color:#52717b;margin:2px 0 6px}
+      table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #ded4be;padding:5px 8px;text-align:left}
+      th{background:#f0ebd9}td.empty{color:#8aa3ac;font-style:italic}
+    </style></head><body><h1>Daftar Tamu per Meja</h1><p class="sub">${escapeHtml(customer.couple_names || '')} · ${tables.length} meja · ${totalFilled}/${totalCapacity} kursi terisi</p>${sections}<script>window.onload=()=>window.print()<\/script></body></html>`);
+    win.document.close();
   };
 
   // Enrich tables with seated guests and seat numbers
@@ -491,7 +696,9 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
           !searchQuery.trim() ||
           t.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
           (t.notes && t.notes.toLowerCase().includes(searchQuery.toLowerCase()));
-        const matchSession = filterSession === 'all' || t.session === filterSession;
+        // Meja "Semua Sesi" ikut tampil di setiap filter sesi
+        const matchSession =
+          filterSession === 'all' || t.session === filterSession || !t.session || t.session === 'Semua Sesi';
         return matchSearch && matchSession;
       })
       .map((tbl) => {
@@ -508,8 +715,7 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
         let fallbackCursor = 1;
         let totalPax = 0;
         const seatedBreakdown = assignedGuests.map((g) => {
-          const pax = g.max_guests && g.max_guests > 0 ? g.max_guests : 2;
-          totalPax += pax;
+          const pax = g.max_guests && g.max_guests > 0 ? g.max_guests : 2; // dipakai bila data lama belum punya nomor kursi
 
           let seatIndices: number[];
           if (Array.isArray(g.seat_indices) && g.seat_indices.length > 0) {
@@ -531,11 +737,15 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
               ? sorted.map((s) => formatSeatCode(tblCode, s)).join(' & ')
               : sorted.map((s) => formatSeatCode(tblCode, s)).join(', ');
 
+          totalPax += seatIndices.length;
+          const need = seatNeeds.get(g.id);
           return {
             ...g,
-            pax,
+            pax: seatIndices.length,
             seatIndices,
             seatLabel,
+            rsvpStatus: need?.status,
+            rsvpPax: need?.pax,
           };
         });
         return {
@@ -545,7 +755,7 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
           availableSeats: Math.max(0, tbl.capacity - totalPax),
         };
       });
-  }, [tables, guests, searchQuery, filterSession]);
+  }, [tables, guests, searchQuery, filterSession, seatNeeds]);
 
   const totalCapacity = useMemo(
     () => tables.reduce((acc, t) => acc + t.capacity, 0),
@@ -555,13 +765,33 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     () =>
       guests
         .filter((g) => g.table_id && tables.some((t) => t.id === g.table_id))
-        .reduce((acc, g) => acc + (g.max_guests && g.max_guests > 0 ? g.max_guests : 2), 0),
+        .reduce(
+          (acc, g) =>
+            acc +
+            (Array.isArray(g.seat_indices) && g.seat_indices.length > 0
+              ? g.seat_indices.length
+              : g.max_guests && g.max_guests > 0
+              ? g.max_guests
+              : 2),
+          0
+        ),
     [guests, tables]
   );
+  // Tamu yang menjawab tidak hadir tidak perlu kursi, jadi tidak masuk daftar "belum dapat meja".
+  // max_guests diganti jumlah kursi yang dibutuhkan hanya untuk tampilan denah (tidak disimpan).
   const unassignedGuests = useMemo(
-    () => guests.filter((g) => !g.table_id || !tables.some((t) => t.id === g.table_id)),
-    [guests, tables]
+    () =>
+      guests
+        .filter((g) => !g.table_id || !tables.some((t) => t.id === g.table_id))
+        .filter((g) => seatNeeds.get(g.id)?.status !== 'tidak_hadir')
+        .map((g) => ({ ...g, max_guests: seatNeeds.get(g.id)?.pax ?? g.max_guests })),
+    [guests, tables, seatNeeds]
   );
+  const declinedUnseatedCount = guests.filter(
+    (g) =>
+      (!g.table_id || !tables.some((t) => t.id === g.table_id)) &&
+      seatNeeds.get(g.id)?.status === 'tidak_hadir'
+  ).length;
 
   // Helper visual kursi meja tipe A (Bundar), B (Persegi Panjang), C (Persegi Sama Sisi)
   const renderTableShapePreview = (
@@ -738,6 +968,18 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
             </button>
           )}
 
+          {tables.length > 0 && (
+            <button
+              type="button"
+              onClick={handlePrintSeating}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold text-[#0e2c34] bg-[#f0ebd9] hover:bg-[#e5dec8] border border-[#cdbe9f] shadow-2xs transition"
+              title="Cetak atau simpan PDF daftar tamu per meja untuk penerima tamu & WO"
+            >
+              <Printer className="w-3.5 h-3.5 text-[#0f3b47]" />
+              <span>Cetak Daftar</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleOpenAddTable}
@@ -791,10 +1033,44 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
             {unassignedGuests.length} Tamu
           </p>
           <span className="text-[11px] text-[#6d8b94] mt-0.5 block">
-            {viewMode === 'floor' ? 'Tarik ke kursi di denah' : 'Klik Atur Kursi di meja'}
+            {declinedUnseatedCount > 0
+              ? `${declinedUnseatedCount} tamu tidak hadir tidak dihitung`
+              : viewMode === 'floor'
+              ? 'Ketuk tamu, lalu ketuk kursi'
+              : 'Klik Atur Kursi di meja'}
           </span>
         </div>
       </div>
+
+      <p className="text-[11px] text-[#52717b] -mt-2 px-1">
+        Jumlah kursi tiap tamu mengikuti jawaban RSVP (jumlah yang hadir). Tamu yang belum RSVP memakai jatah undangannya.
+      </p>
+
+      {/* Kursi yang tidak lagi sesuai jawaban RSVP terbaru */}
+      {rsvpAdjustments.length > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200">
+          <div className="flex-1 text-xs text-amber-950 leading-relaxed">
+            <strong className="block text-sm">
+              {rsvpAdjustments.length} tamu sudah RSVP dengan jumlah berbeda dari kursinya
+            </strong>
+            {rsvpAdjustments
+              .slice(0, 3)
+              .map(({ guest, from, to }) =>
+                to === 0 ? `${guest.name}: tidak hadir (lepas ${from} kursi)` : `${guest.name}: ${from} → ${to} kursi`
+              )
+              .join(' · ')}
+            {rsvpAdjustments.length > 3 ? ` · dan ${rsvpAdjustments.length - 3} lainnya` : ''}
+          </div>
+          <button
+            type="button"
+            onClick={handleApplyRsvpAdjustments}
+            className="min-h-11 inline-flex items-center justify-center gap-1.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Sesuaikan Kursi</span>
+          </button>
+        </div>
+      )}
 
       {/* Filter & Pencarian Meja (hanya tampil di mode Daftar Meja agar Denah luas) */}
       {viewMode === 'cards' && (
@@ -818,7 +1094,6 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
               className="px-3 py-2 rounded-xl bg-[#faf6ee] border border-[#ded4be] text-xs font-semibold text-[#0e2c34]"
             >
               <option value="all">Semua Sesi</option>
-              <option value="Semua Sesi">Semua Sesi</option>
               {eventSessions.map((s) => (
                 <option key={s.id} value={s.label}>
                   {s.label}
@@ -914,16 +1189,18 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
                       <button
                         type="button"
                         onClick={() => handleOpenEditTable(tbl)}
-                        className="p-1.5 rounded-lg bg-[#f0ebd9] hover:bg-[#e5dec8] text-[#0e2c34] border border-[#ded4be] transition"
+                        className="p-2.5 rounded-xl bg-[#f0ebd9] hover:bg-[#e5dec8] text-[#0e2c34] border border-[#ded4be] transition"
                         title="Edit meja"
+                        aria-label="Edit meja"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDeleteTable(tbl)}
-                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition"
+                        className="p-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition"
                         title="Hapus meja"
+                        aria-label="Hapus meja"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -999,12 +1276,18 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
                               <span className="text-[10px] text-[#5e7d87] ml-1">
                                 ({item.pax} org)
                               </span>
+                              {item.rsvpStatus === 'tidak_hadir' ? (
+                                <span className="ml-1 text-[10px] font-bold text-rose-700">· Tidak hadir</span>
+                              ) : item.rsvpStatus === 'hadir' && item.rsvpPax !== item.pax ? (
+                                <span className="ml-1 text-[10px] font-bold text-amber-700">· RSVP {item.rsvpPax} org</span>
+                              ) : null}
                             </div>
                             <button
                               type="button"
                               onClick={() => handleAssignGuestToTable(item.id, undefined)}
-                              className="text-rose-600 hover:text-rose-800 p-0.5 shrink-0"
+                              className="text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg p-2 -my-1.5 -mr-1.5 shrink-0"
                               title="Lepas tamu dari meja ini"
+                              aria-label={`Lepas ${item.name} dari meja`}
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
@@ -1017,6 +1300,51 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Pratinjau Isi Otomatis: belum disimpan sampai "Terapkan" ditekan */}
+      {autoPlan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-[#fffdfa] border border-[#ded4be] rounded-3xl w-full max-w-md p-6 shadow-xl space-y-4">
+            <div className="flex items-center gap-2 border-b border-[#eee5d4] pb-3">
+              <Wand2 className="w-5 h-5 text-[#0f3b47]" />
+              <h3 className="text-base font-bold text-[#0e2c34]">Pratinjau Isi Otomatis</h3>
+            </div>
+            <ul className="space-y-2 text-xs text-[#2b4c56] leading-relaxed">
+              <li>
+                <strong className="text-[#0e2c34]">{autoPlan.placed} tamu</strong> akan ditempatkan ke kursi kosong,
+                sesuai sesi acara{hasGuestCategory ? ' & kategori' : ''} mereka.
+              </li>
+              {autoPlan.leftover.length > 0 && (
+                <li className="text-amber-800">
+                  <strong>{autoPlan.leftover.length} tamu belum muat</strong> (
+                  {autoPlan.leftover.slice(0, 3).join(', ')}
+                  {autoPlan.leftover.length > 3 ? `, +${autoPlan.leftover.length - 3}` : ''}) — tambah meja atau kursi.
+                </li>
+              )}
+              {autoPlan.skippedDeclined > 0 && (
+                <li>{autoPlan.skippedDeclined} tamu yang menjawab tidak hadir dilewati.</li>
+              )}
+              <li className="text-[#52717b]">Tamu yang sudah punya meja tidak dipindah.</li>
+            </ul>
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#eee5d4]">
+              <button
+                type="button"
+                onClick={() => setAutoPlan(null)}
+                className="min-h-11 px-4 rounded-xl text-xs font-semibold text-[#52717b] hover:bg-[#f0ebd9]"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={applyAutoPlan}
+                className="min-h-11 px-5 rounded-xl text-xs font-bold text-white bg-[#0f3b47] hover:bg-[#154e5e]"
+              >
+                Terapkan
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1074,8 +1402,8 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
                     }`}
                   >
                     <Circle className="w-5 h-5 text-[#DFD0B8]" />
-                    <span className="font-black font-mono text-xs">TIPE A</span>
-                    <span className="text-[9px] opacity-80">Meja Bundar</span>
+                    <span className="font-bold text-xs">Bundar</span>
+                    <span className="text-[10px] opacity-80">Kode A</span>
                   </button>
 
                   <button
@@ -1091,8 +1419,8 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
                     }`}
                   >
                     <Square className="w-5 h-5 text-[#DFD0B8]" />
-                    <span className="font-black font-mono text-xs">TIPE B</span>
-                    <span className="text-[9px] opacity-80">Persegi Panjang</span>
+                    <span className="font-bold text-xs">Panjang</span>
+                    <span className="text-[10px] opacity-80">Kode B</span>
                   </button>
 
                   <button
@@ -1108,8 +1436,8 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
                     }`}
                   >
                     <Square className="w-5 h-5 text-emerald-400" />
-                    <span className="font-black font-mono text-xs">TIPE C</span>
-                    <span className="text-[9px] opacity-80">Persegi Sama Sisi</span>
+                    <span className="font-bold text-xs">Kotak</span>
+                    <span className="text-[10px] opacity-80">Kode C</span>
                   </button>
                 </div>
               </div>
@@ -1253,7 +1581,15 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
                     !guestSearch.trim() ||
                     g.name.toLowerCase().includes(guestSearch.toLowerCase())
                 )
+                // Tamu yang belum dapat meja tampil paling atas, yang tidak hadir paling bawah
                 .map((g) => {
+                  const seated = Boolean(g.table_id && tables.some((t) => t.id === g.table_id));
+                  const declined = seatNeeds.get(g.id)?.status === 'tidak_hadir';
+                  return { g, rank: declined ? 2 : seated ? 1 : 0 };
+                })
+                .sort((a, b) => a.rank - b.rank)
+                .map(({ g }) => {
+                  const need = seatNeeds.get(g.id);
                   const isAssignedHere = g.table_id === assigningTable.id;
                   const otherTable =
                     g.table_id && g.table_id !== assigningTable.id
@@ -1269,7 +1605,7 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
                         <p className="font-bold text-[#0e2c34] truncate">{g.name}</p>
                         <p className="text-[10px] text-[#5e7d87]">
                           {hasGuestCategory ? `${g.category || 'Reguler'} • ` : ''}
-                          {g.max_guests || 2} pax
+                          {need ? `${need.pax} kursi • ${STATUS_LABEL[need.status]}` : `${g.max_guests || 2} pax`}
                           {otherTable ? ` • Di meja ${otherTable.code || otherTable.name}` : ''}
                         </p>
                       </div>
@@ -1283,6 +1619,8 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
                           <CheckCircle2 className="w-3 h-3" />
                           <span>Duduk di sini</span>
                         </button>
+                      ) : need?.status === 'tidak_hadir' ? (
+                        <span className="text-[11px] font-semibold text-rose-700 shrink-0">Tidak hadir</span>
                       ) : (
                         <button
                           type="button"
@@ -1290,7 +1628,7 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
                             handleAssignGuestToTable(g.id, assigningTable.id, preferredAssignSeat);
                             setPreferredAssignSeat(undefined);
                           }}
-                          className="px-3 py-1 rounded-lg bg-[#0f3b47] text-white font-bold text-[11px] hover:bg-[#154e5e]"
+                          className="px-3 py-2 rounded-lg bg-[#0f3b47] text-white font-bold text-[11px] hover:bg-[#154e5e] shrink-0"
                         >
                           + Pilih
                         </button>

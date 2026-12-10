@@ -54,7 +54,7 @@ interface TableFloorPlanProps {
   eventSessions: EventSessionItem[];
   filterSession: string;
   onChangeFilterSession: (session: string) => void;
-  savingStatus: 'saved' | 'saving';
+  savingStatus: 'saved' | 'saving' | 'error';
   onCommitLayout: (nextTables: WeddingTable[], nextElements: FloorElement[]) => void;
   onQuickAddTable: (shape: TableShape, capacity: number, x: number, y: number) => void;
   onUpdateTableCapacity: (tableId: string, nextCapacity: number) => void;
@@ -1601,7 +1601,6 @@ export const TableFloorPlan: React.FC<TableFloorPlanProps> = ({
               className="px-2 py-0.5 rounded-lg bg-[#faf6ee] border border-[#ded4be] text-[11px] font-semibold text-[#0e2c34]"
             >
               <option value="all">Semua Sesi</option>
-              <option value="Semua Sesi">Semua Sesi</option>
               {eventSessions.map((s) => (
                 <option key={s.id} value={s.label}>
                   {s.label}
@@ -1614,10 +1613,17 @@ export const TableFloorPlan: React.FC<TableFloorPlanProps> = ({
             Tarik kursi ke kursi lain untuk tukar · Tarik sudut kotak untuk ubah ukuran
           </span>
         </div>
-        <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-          <Check className="w-3.5 h-3.5" />
-          <span>{savingStatus === 'saving' ? 'Menyimpan...' : 'Tersimpan'}</span>
-        </span>
+        {savingStatus === 'error' ? (
+          <span className="inline-flex items-center gap-1 font-semibold text-rose-700">
+            <X className="w-3.5 h-3.5" />
+            <span>Gagal tersimpan — cek internet</span>
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+            <Check className="w-3.5 h-3.5" />
+            <span>{savingStatus === 'saving' ? 'Menyimpan...' : 'Tersimpan'}</span>
+          </span>
+        )}
       </div>
 
       {/* Main Two-Pane Workspace */}

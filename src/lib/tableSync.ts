@@ -1063,39 +1063,51 @@ export async function saveSharedConfigToCloud(
   cust: Customer,
   tables: WeddingTable[],
   guestMeta?: Record<string, GuestExtendedMeta>,
-  floorElements?: FloorElement[]
-): Promise<void> {
+  floorElements?: FloorElement[],
+  /** true: gabungkan guestMeta dengan yang sudah ada di cloud (tidak menghapus data tamu lain) */
+  mergeGuestMeta = false
+): Promise<boolean> {
   saveStoredTables(cust, tables);
   if (floorElements !== undefined) {
     saveStoredFloorElements(cust, floorElements);
   }
 
-  if (!cust.id || cust.id.includes('demo')) return;
+  if (!cust.id || cust.id.includes('demo')) return true;
 
   try {
     const supabase = getSupabase();
 
-    let mergedGuestMeta = guestMeta;
-    if (!guestMeta) {
-      const existing = await loadSharedConfigFromCloud(cust);
-      mergedGuestMeta = existing.guestMeta || {};
-    }
-
     let existingRowId: string | null = null;
     let rawExisting: Record<string, any> = {};
-    try {
-      const { data: row } = await supabase
-        .from('guests')
-        .select('id, phone')
-        .eq('customer_id', cust.id)
-        .eq('code', RESERVED_CONFIG_CODE)
-        .maybeSingle();
-      if (row?.id) existingRowId = row.id;
-      if (row?.phone) {
+    const { data: row, error: readErr } = await supabase
+      .from('guests')
+      .select('id, phone')
+      .eq('customer_id', cust.id)
+      .eq('code', RESERVED_CONFIG_CODE)
+      .maybeSingle();
+    // Gagal baca (mis. koneksi putus): batalkan agar konfigurasi lama tidak tertimpa data kosong
+    if (readErr) {
+      console.warn('Could not read table config before saving:', readErr.message);
+      return false;
+    }
+    if (row?.id) existingRowId = row.id;
+    if (row?.phone) {
+      try {
         const parsed = JSON.parse(row.phone);
         if (parsed && typeof parsed === 'object') rawExisting = parsed;
+      } catch {
+        console.warn('Table config is not valid JSON; refusing to overwrite it.');
+        return false;
       }
-    } catch {}
+    }
+
+    // Simpan tata letak saja: pertahankan data kursi tamu yang sudah ada di cloud
+    const loadExistingMeta = async (): Promise<Record<string, GuestExtendedMeta>> =>
+      row ? rawExisting.guestMeta ?? {} : (await loadSharedConfigFromCloud(cust)).guestMeta || {};
+    const mergedGuestMeta =
+      guestMeta && !mergeGuestMeta
+        ? guestMeta
+        : { ...(await loadExistingMeta()), ...(guestMeta || {}) };
 
     const payloadStr = JSON.stringify({
       ...rawExisting,
@@ -1111,17 +1123,21 @@ export async function saveSharedConfigToCloud(
       updatedAt: new Date().toISOString(),
     });
 
-    if (existingRowId) {
-      await supabase.from('guests').update({ phone: payloadStr }).eq('id', existingRowId);
-    } else {
-      await supabase.from('guests').insert({
-        customer_id: cust.id,
-        name: RESERVED_CONFIG_CODE,
-        code: RESERVED_CONFIG_CODE,
-        phone: payloadStr,
-      });
+    const { error: writeErr } = existingRowId
+      ? await supabase.from('guests').update({ phone: payloadStr }).eq('id', existingRowId)
+      : await supabase.from('guests').insert({
+          customer_id: cust.id,
+          name: RESERVED_CONFIG_CODE,
+          code: RESERVED_CONFIG_CODE,
+          phone: payloadStr,
+        });
+    if (writeErr) {
+      console.warn('Could not sync table config to cloud:', writeErr.message);
+      return false;
     }
+    return true;
   } catch (e) {
     console.warn('Could not sync table config to cloud:', e);
+    return false;
   }
 }
