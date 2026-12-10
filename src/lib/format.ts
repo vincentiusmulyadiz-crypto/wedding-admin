@@ -148,14 +148,15 @@ export function classifyEventAttendance(
         .map((p) => p.trim())
         .filter(Boolean);
       eventSessions.forEach((sess, idx) => {
-        const lowerLbl = sess.label.toLowerCase();
-        const directMatch = tagParts.some(
-          (part) =>
-            part === lowerLbl ||
-            part.includes(lowerLbl) ||
-            lowerLbl.includes(part)
-        );
+        const lowerLbl = sess.label.toLowerCase().trim();
+        const isComposite = /[&,]/.test(lowerLbl);
+        const directMatch = tagParts.some((part) => {
+          if (part === lowerLbl) return true;
+          if (isComposite) return false;
+          return part.includes(lowerLbl) || lowerLbl.includes(part);
+        });
         const legacyFirstMatch =
+          !isComposite &&
           idx === 0 &&
           tagParts.some(
             (part) =>
@@ -164,6 +165,7 @@ export function classifyEventAttendance(
               part.includes('matrimony')
           );
         const legacySecondMatch =
+          !isComposite &&
           idx === 1 &&
           tagParts.some(
             (part) => part.includes('resepsi') || part.includes('reservation')
@@ -178,6 +180,7 @@ export function classifyEventAttendance(
       matched.push(eventSessions[1]);
     } else if (att === 'hadir_adat') {
       const adatSess =
+        eventSessions.find((s) => !/[&,]/.test(s.label) && (s.label.toLowerCase().includes('adat') || s.label.toLowerCase().includes('ngunduh'))) ||
         eventSessions.find((s) => s.label.toLowerCase().includes('adat')) ||
         eventSessions[1] ||
         eventSessions[0];
