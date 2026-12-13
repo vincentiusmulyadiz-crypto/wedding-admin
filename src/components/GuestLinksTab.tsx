@@ -532,6 +532,12 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
           // Meja & kursi: cloud jadi acuan (pengantin & WO bisa beda perangkat). Cari lewat kode dulu
           // agar dua tamu bernama mirip ("vincent" & "Vincent") tidak tertukar; browser hanya cadangan.
           const seatExt = (g.code ? sharedMeta[g.code] : undefined) || sharedMeta[lowerKey];
+          // Aplikasi QR Check-In hanya menulis seat_numbers ("A1-03, A1-04") saat memindah kursi;
+          // jadikan itu acuan agar seat_indices lama tidak membuat posisi kursi melenceng.
+          const seatIdxFromCodes = (seatExt?.seat_numbers || '')
+            .split(',')
+            .map((s) => parseInt(s.trim().split('-').pop() || '', 10))
+            .filter((n) => n > 0);
           return {
             id: g.id || `db-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
             name: g.name,
@@ -544,7 +550,11 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
             is_group: isGroup,
             table_id: seatExt ? seatExt.table_id || '' : localGuest?.table_id ?? '',
             seat_numbers: seatExt ? seatExt.seat_numbers : localGuest?.seat_numbers,
-            seat_indices: seatExt ? seatExt.seat_indices : localGuest?.seat_indices,
+            seat_indices: seatExt
+              ? seatIdxFromCodes.length
+                ? seatIdxFromCodes
+                : seatExt.seat_indices
+              : localGuest?.seat_indices,
             event_filter: (localGuest?.event_filter || ext?.event_filter || 'all') as any,
           };
         });
