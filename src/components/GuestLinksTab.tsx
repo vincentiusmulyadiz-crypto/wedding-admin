@@ -26,6 +26,8 @@ import {
   saveEventSessionsToCloud,
   formatEventFilterParam,
   formatEventFilterLabel,
+  loadDeviceLimitFromCloud,
+  saveDeviceLimitToCloud,
 } from '../lib/tableSync';
 import { EntrancePassModal } from './EntrancePassModal';
 import { OnboardingTour, TOUR_START_KEY, type TourStep } from './OnboardingTour';
@@ -38,6 +40,8 @@ import {
   Users,
   UserPlus,
   Phone,
+  Lock,
+  Smartphone,
   Edit3,
   Trash2,
   RotateCw,
@@ -1140,7 +1144,84 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     localStorage.setItem(linkFormatStorageKey, linkFormat);
   }, [linkFormatStorageKey, linkFormat]);
 
+  // Batas perangkat (undangan pribadi): 0 = nonaktif. Saat aktif, hanya link berkode yang berlaku.
   const [guestOpensMap, setGuestOpensMap] = useState<Map<string, string>>(new Map());
+  const [deviceLimit, setDeviceLimit] = useState(0);
+  const [deviceCounts, setDeviceCounts] = useState<Map<string, number>>(new Map());
+  const fetchDeviceCounts = useCallback(async () => {
+    if (!customer?.id || customer.id.includes('demo')) return;
+    const { data, error } = await getSupabase()
+      .from('guest_devices')
+      .select('guest_code')
+      .eq('customer_id', customer.id);
+    if (error || !Array.isArray(data)) return; // tabel belum dibuat → abaikan
+    const map = new Map<string, number>();
+    data.forEach((r: { guest_code: string }) => map.set(r.guest_code, (map.get(r.guest_code) || 0) + 1));
+    setDeviceCounts(map);
+  }, [customer?.id]);
+
+  useEffect(() => {
+    let alive = true;
+    loadDeviceLimitFromCloud(customer).then((n) => alive && setDeviceLimit(n));
+    return () => {
+      alive = false;
+    };
+  }, [customer]);
+
+  useEffect(() => {
+    if (deviceLimit > 0 && linkFormat === 'named') setLinkFormat('random');
+  }, [deviceLimit, linkFormat]);
+
+  // Muat ulang hitungan HP: saat diaktifkan, saat tab dibuka lagi, dan saat ada tamu baru membuka undangan
+  useEffect(() => {
+    if (deviceLimit === 0) return;
+    fetchDeviceCounts();
+    const onVisible = () => document.visibilityState === 'visible' && fetchDeviceCounts();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [deviceLimit, fetchDeviceCounts, guestOpensMap]);
+
+  const handleDeviceLimitChange = async (next: number) => {
+    if (next === deviceLimit) return;
+    if (
+      next > 0 &&
+      linkFormat === 'named' &&
+      !window.confirm(
+        'Anda sedang memakai Link Nama.\n\nLink Nama yang sudah terlanjur dikirim tidak bisa dibuka lagi. Setelah ini, kirim ulang link baru ke tamu tersebut. Lanjutkan?'
+      )
+    ) {
+      return;
+    }
+    const prev = deviceLimit;
+    setDeviceLimit(next);
+    const ok = await enqueueCloudSave(customer, () => saveDeviceLimitToCloud(customer, next));
+    if (ok) {
+      showToast(next === 0 ? 'Link undangan tidak lagi dibatasi.' : `Setiap link tamu kini hanya bisa dibuka di ${next} HP.`, 'success');
+    } else {
+      setDeviceLimit(prev);
+      showToast('Gagal menyimpan. Periksa koneksi internet lalu coba lagi.', 'error');
+    }
+  };
+
+  const handleResetDevices = async (guestName: string, code: string) => {
+    if (!deviceCounts.get(code)) {
+      showToast(`${guestName} belum membuka undangan di HP mana pun, jadi belum perlu direset.`, 'info');
+      return;
+    }
+    if (!window.confirm(`Reset akses ${guestName}?\n\n${guestName} bisa membuka undangan lagi dari HP mana pun (sesuai batas).`)) return;
+    const { error } = await getSupabase()
+      .from('guest_devices')
+      .delete()
+      .eq('customer_id', customer.id)
+      .eq('guest_code', code);
+    if (error) {
+      showToast('Gagal mereset. Coba lagi.', 'error');
+      return;
+    }
+    showToast(`Akses ${guestName} sudah dibuka kembali.`, 'success');
+    fetchDeviceCounts();
+  };
+
   const [filterStatus, setFilterStatus] = useState<'all' | 'unopened' | 'opened' | 'rsvped'>('all');
 
   // Fetch RSVPs to match confirmation status
@@ -2080,21 +2161,109 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                     : 'text-[#52717b] hover:text-[#0e2c34]'
                 }`}
               >
-                Kode Acak (?c=...)
+                Link Kode Acak
               </button>
-              <button
-                type="button"
-                onClick={() => setLinkFormat('named')}
-                className={`flex-1 sm:flex-initial px-2.5 py-2 sm:py-1 rounded-lg font-bold transition ${
-                  linkFormat === 'named'
-                    ? 'bg-[#0f3b47] text-white shadow-xs'
-                    : 'text-[#52717b] hover:text-[#0e2c34]'
-                }`}
-              >
-                Nama (?to=...)
-              </button>
+              {deviceLimit === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setLinkFormat('named')}
+                  className={`flex-1 sm:flex-initial px-2.5 py-2 sm:py-1 rounded-lg font-bold transition ${
+                    linkFormat === 'named'
+                      ? 'bg-[#0f3b47] text-white shadow-xs'
+                      : 'text-[#52717b] hover:text-[#0e2c34]'
+                  }`}
+                >
+                  Link Nama
+                </button>
+              )}
             </div>
           </div>
+        </div>
+
+        <p className="text-xs text-[#52717b] leading-relaxed -mt-1">
+          {linkFormat === 'random' ? (
+            <>
+              <b className="text-[#0e2c34]">Link Kode Acak</b> (disarankan): nama tamu disamarkan menjadi kode, jadi link tidak bisa diubah orang lain.
+            </>
+          ) : (
+            <>
+              <b className="text-[#0e2c34]">Link Nama</b>: nama tamu tertulis jelas di link, contoh <span className="font-mono">…?to=Budi+Santoso</span>. Mudah dibaca, tapi nama di link bisa diganti siapa saja.
+            </>
+          )}
+        </p>
+
+        {/* Undangan Pribadi: batas HP per link */}
+        <div className="rounded-2xl border border-[#e5dcce] bg-[#faf6ee] p-4 space-y-3">
+          <div className="flex items-start gap-3">
+            <span className="shrink-0 w-9 h-9 rounded-full bg-[#0f3b47] text-white flex items-center justify-center">
+              <Lock className="w-4 h-4" aria-hidden="true" />
+            </span>
+            <div>
+              <p className="text-sm font-bold text-[#0e2c34]">Batasi HP yang Bisa Membuka Undangan</p>
+              <p className="text-xs text-[#52717b] leading-relaxed mt-0.5">
+                Supaya link undangan pribadi tidak disebar ke orang lain.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Batas HP per link undangan">
+            {[
+              { v: 0, label: 'Tidak dibatasi', desc: 'Link bisa dibuka siapa saja yang menerimanya.' },
+              { v: 1, label: '1 HP', desc: 'Hanya HP pertama yang membuka link.' },
+              { v: 2, label: '2 HP', desc: 'Lebih longgar, misal untuk suami & istri.', tag: 'Disarankan' },
+            ].map((o) => {
+              const active = deviceLimit === o.v;
+              return (
+                <button
+                  key={o.v}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => handleDeviceLimitChange(o.v)}
+                  className={`min-h-[44px] flex items-start gap-2.5 text-left p-3 rounded-xl border transition ${
+                    active
+                      ? 'bg-[#0f3b47] text-white border-[#0f3b47] shadow-xs'
+                      : 'bg-white text-[#0e2c34] border-[#ded4be] hover:bg-[#f0ebd9]'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`mt-0.5 shrink-0 w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                      active ? 'border-white' : 'border-[#9fb2b7]'
+                    }`}
+                  >
+                    {active && <span className="w-2 h-2 rounded-full bg-white" />}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-sm font-bold">{o.label}</span>
+                      {o.tag && (
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                            active ? 'bg-white/20 text-white' : 'bg-[#e6efe9] text-[#1f5b3a]'
+                          }`}
+                        >
+                          {o.tag}
+                        </span>
+                      )}
+                    </span>
+                    <span className={`block text-xs leading-snug mt-0.5 ${active ? 'text-white/85' : 'text-[#52717b]'}`}>
+                      {o.desc}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {deviceLimit > 0 && (
+            <ul className="text-xs text-[#5c3d0f] bg-[#fdf3e1] border border-[#f0d9b0] rounded-xl px-3 py-2.5 leading-relaxed space-y-1 list-disc pl-7">
+              <li>Link otomatis memakai <b>Link Kode Acak</b>.</li>
+              <li>Buka dari WhatsApp lalu pindah ke Chrome/Safari dihitung <b>2 HP</b>.</li>
+              <li>Tamu tidak bisa membuka? Tekan <b>Reset</b> di samping namanya.</li>
+              <li>Link grup WhatsApp tidak ikut dibatasi.</li>
+            </ul>
+          )}
         </div>
 
         {/* Kotak Link Undangan (Base URL) */}
@@ -2398,6 +2567,36 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                           <span>Belum Dibuka</span>
                         </span>
                       )}
+                      {deviceLimit > 0 && !guest.is_group && (() => {
+                        const used = Math.min(deviceCounts.get(guest.code) || 0, deviceLimit);
+                        const full = used >= deviceLimit;
+                        return (
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-[11px] font-bold pl-2 pr-1 py-0.5 rounded-full border whitespace-nowrap ${
+                              full
+                                ? 'bg-[#fdf3e1] text-[#7a4b12] border-[#e8c98f]'
+                                : 'bg-[#e8f0f2] text-[#0f3b47] border-[#b9cfd5]'
+                            }`}
+                            title={full ? 'Batas HP sudah penuh. HP lain tidak bisa membuka link ini.' : 'Jumlah HP yang sudah membuka link ini'}
+                          >
+                            <Smartphone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>
+                              {used}/{deviceLimit} HP{full ? ' · Penuh' : ''}
+                            </span>
+                            {(
+                              <button
+                                type="button"
+                                onClick={() => handleResetDevices(guest.name, guest.code)}
+                                aria-label={`Reset HP untuk ${guest.name}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-current/30 text-[10px] font-bold hover:bg-[#faf6ee]"
+                              >
+                                <RotateCw className="w-3 h-3" aria-hidden="true" />
+                                Reset
+                              </button>
+                            )}
+                          </span>
+                        );
+                      })()}
                     </div>
 
                     {/* Preview Tautan Undangan & Kode QR Pass */}
@@ -3042,22 +3241,29 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                         : 'bg-[#faf6ee] text-[#0e2c34] border-[#ded4be] hover:bg-[#f0ebd9]'
                     }`}
                   >
-                    <span className="font-bold block text-xs">Kode Acak (?c=...)</span>
-                    <span className="text-[10px] opacity-80 block mt-0.5">Lebih rapi & aman</span>
+                    <span className="font-bold block text-xs">Link Kode Acak</span>
+                    <span className="text-[10px] opacity-80 block mt-0.5">Nama tamu jadi kode acak. Disarankan</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setLinkFormat('named')}
-                    className={`p-3 rounded-xl border text-left transition ${
-                      linkFormat === 'named'
-                        ? 'bg-[#0f3b47] text-white border-[#0f3b47] shadow-xs'
-                        : 'bg-[#faf6ee] text-[#0e2c34] border-[#ded4be] hover:bg-[#f0ebd9]'
-                    }`}
-                  >
-                    <span className="font-bold block text-xs">Nama Terbuka (?to=...)</span>
-                    <span className="text-[10px] opacity-80 block mt-0.5">Nama terlihat di URL</span>
-                  </button>
+                  {deviceLimit === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setLinkFormat('named')}
+                      className={`p-3 rounded-xl border text-left transition ${
+                        linkFormat === 'named'
+                          ? 'bg-[#0f3b47] text-white border-[#0f3b47] shadow-xs'
+                          : 'bg-[#faf6ee] text-[#0e2c34] border-[#ded4be] hover:bg-[#f0ebd9]'
+                      }`}
+                    >
+                      <span className="font-bold block text-xs">Link Nama</span>
+                      <span className="text-[10px] opacity-80 block mt-0.5">Nama tertulis jelas di link</span>
+                    </button>
+                  ) : (
+                    <div className="p-3 rounded-xl border border-dashed border-[#ded4be] text-[10px] text-[#52717b] leading-relaxed">
+                      <span className="font-bold block text-xs text-[#0e2c34]">Link Nama</span>
+                      Tidak tersedia saat jumlah HP dibatasi
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

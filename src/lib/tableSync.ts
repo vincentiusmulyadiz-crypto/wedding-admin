@@ -688,6 +688,48 @@ export function getWeddingEventDetails(
   };
 }
 
+/** Batas perangkat undangan: 0 = nonaktif, 1 / 2 = jumlah perangkat per link pribadi. */
+export async function loadDeviceLimitFromCloud(cust: Customer): Promise<number> {
+  if (!cust.id || cust.id.includes('demo')) return 0;
+  try {
+    const { data } = await getSupabase()
+      .from('guests')
+      .select('phone')
+      .eq('customer_id', cust.id)
+      .eq('code', RESERVED_CONFIG_CODE)
+      .maybeSingle();
+    const n = data?.phone ? Number(JSON.parse(data.phone).deviceLimit) : 0;
+    return n === 1 || n === 2 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function saveDeviceLimitToCloud(cust: Customer, limit: number): Promise<boolean> {
+  if (!cust.id || cust.id.includes('demo')) return true;
+  try {
+    const supabase = getSupabase();
+    const { data: row, error } = await supabase
+      .from('guests')
+      .select('id, phone')
+      .eq('customer_id', cust.id)
+      .eq('code', RESERVED_CONFIG_CODE)
+      .maybeSingle();
+    if (error) return false;
+    let raw: Record<string, any> = {};
+    if (row?.phone) raw = JSON.parse(row.phone); // JSON rusak → lempar → batal (tidak menimpa)
+    const phone = JSON.stringify({ ...raw, deviceLimit: limit, updatedAt: new Date().toISOString() });
+    const { error: writeErr } = row?.id
+      ? await supabase.from('guests').update({ phone }).eq('id', row.id)
+      : await supabase
+          .from('guests')
+          .insert({ customer_id: cust.id, name: RESERVED_CONFIG_CODE, code: RESERVED_CONFIG_CODE, phone });
+    return !writeErr;
+  } catch {
+    return false;
+  }
+}
+
 export async function setCustomerFeatureToggle(
   cust: Customer,
   feature: 'qrCheckin' | 'tableManagement' | 'guestCategory' | 'eventFilter',
