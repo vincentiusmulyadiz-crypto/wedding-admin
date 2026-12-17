@@ -14,9 +14,10 @@ import {
   Armchair,
   Search,
   X,
+  Gift,
 } from 'lucide-react';
 
-export type TabType = 'overview' | 'guests' | 'links' | 'tables' | 'tutorial' | 'customers';
+export type TabType = 'overview' | 'guests' | 'links' | 'tables' | 'gifts' | 'tutorial' | 'customers';
 
 interface NavbarProps {
   customers: Customer[];
@@ -31,6 +32,7 @@ interface NavbarProps {
   canConfigureSupabase?: boolean;
   hasQrCheckin?: boolean;
   hasTableManagement?: boolean;
+  hasGiftConfirm?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -46,6 +48,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   canConfigureSupabase = false,
   hasQrCheckin = true,
   hasTableManagement,
+  hasGiftConfirm = false,
 }) => {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -75,6 +78,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             icon: <Armchair className="w-4 h-4 shrink-0" />,
           },
         ]
+      : []),
+    ...(hasGiftConfirm
+      ? [{ id: 'gifts' as TabType, label: 'Wedding Gift', icon: <Gift className="w-4 h-4 shrink-0" /> }]
       : []),
     { id: 'tutorial', label: 'Tutorial', icon: <BookOpen className="w-4 h-4 shrink-0" /> },
     ...(isAdmin

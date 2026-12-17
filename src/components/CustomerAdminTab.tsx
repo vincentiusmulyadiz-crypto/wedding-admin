@@ -8,6 +8,7 @@ import {
   isTableManagementEnabled,
   isGuestCategoryEnabled,
   isEventFilterEnabled,
+  isGiftConfirmEnabled,
   setCustomerFeatureToggle,
 } from '../lib/tableSync';
 import {
@@ -25,6 +26,7 @@ import {
   Armchair,
   Crown,
   Filter,
+  Gift,
 } from 'lucide-react';
 
 interface CustomerAdminTabProps {
@@ -47,6 +49,7 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
         tableManagement: boolean;
         guestCategory: boolean;
         eventFilter: boolean;
+        giftConfirm: boolean;
       }
     >
   >({});
@@ -60,6 +63,7 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
         tableManagement: boolean;
         guestCategory: boolean;
         eventFilter: boolean;
+        giftConfirm: boolean;
       }
     > = {};
     customers.forEach((c) => {
@@ -68,6 +72,7 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
         tableManagement: isTableManagementEnabled(c),
         guestCategory: isGuestCategoryEnabled(c),
         eventFilter: isEventFilterEnabled(c),
+        giftConfirm: isGiftConfirmEnabled(c),
       };
     });
     setFeatureMap(initialMap);
@@ -75,13 +80,14 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
 
   const handleToggleFeature = async (
     customer: Customer,
-    feature: 'qrCheckin' | 'tableManagement' | 'guestCategory' | 'eventFilter'
+    feature: 'qrCheckin' | 'tableManagement' | 'guestCategory' | 'eventFilter' | 'giftConfirm'
   ) => {
     const currentFlags = featureMap[customer.id] || {
       qrCheckin: isQrCheckinEnabled(customer),
       tableManagement: isTableManagementEnabled(customer),
       guestCategory: isGuestCategoryEnabled(customer),
       eventFilter: isEventFilterEnabled(customer),
+      giftConfirm: isGiftConfirmEnabled(customer),
     };
     const nextVal = !currentFlags[feature];
     const key = `${customer.id}_${feature}`;
@@ -331,11 +337,13 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
                     tableManagement: isTableManagementEnabled(c),
                     guestCategory: isGuestCategoryEnabled(c),
                     eventFilter: isEventFilterEnabled(c),
+                    giftConfirm: isGiftConfirmEnabled(c),
                   };
                   const isBusyQr = togglingMap[`${c.id}_qrCheckin`];
                   const isBusyTable = togglingMap[`${c.id}_tableManagement`];
                   const isBusyCat = togglingMap[`${c.id}_guestCategory`];
                   const isBusyEvent = togglingMap[`${c.id}_eventFilter`];
+                  const isBusyGift = togglingMap[`${c.id}_giftConfirm`];
 
                   return (
                     <div className="pt-2.5 border-t border-[#ede5d4] space-y-2">
@@ -348,7 +356,7 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                         {/* 1. Toggle QR Check-In */}
                         <div
                           className={`p-2.5 rounded-xl border flex flex-col justify-between transition-all ${
@@ -528,7 +536,50 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
                             </button>
                           </div>
                         </div>
-                      </div>
+                        {/* 5. Toggle Wedding Gift (halaman konfirmasi tanda kasih) */}
+                        <div
+                          className={`p-2.5 rounded-xl border flex flex-col justify-between transition-all ${
+                            flags.giftConfirm
+                              ? 'bg-[#fffdfa] border-teal-300 shadow-2xs'
+                              : 'bg-[#f4efe3] border-[#ded4be] opacity-75'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 mb-1.5">
+                            <Gift
+                              className={`w-3.5 h-3.5 ${
+                                flags.giftConfirm ? 'text-teal-700' : 'text-[#6a8790]'
+                              }`}
+                            />
+                            <span className="font-bold text-[11px] text-[#0f3b47]">
+                              Wedding Gift
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-1 border-t border-[#ede5d4]">
+                            <span
+                              className={`text-[10px] font-extrabold ${
+                                flags.giftConfirm ? 'text-teal-700' : 'text-[#6d8a93]'
+                              }`}
+                            >
+                              {flags.giftConfirm ? 'Aktif' : 'Off'}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isBusyGift}
+                              onClick={() => handleToggleFeature(c, 'giftConfirm')}
+                              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out items-center px-0.5 ${
+                                flags.giftConfirm ? 'bg-teal-700' : 'bg-[#c5b89e]'
+                              } disabled:opacity-50`}
+                              title="Aktifkan / Nonaktifkan halaman Wedding Gift (konfirmasi tanda kasih)"
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition duration-200 ease-in-out ${
+                                  flags.giftConfirm ? 'translate-x-4' : 'translate-x-0'
+                                }`}
+                              />
+                            </button>
+                          </div>
+                        </div>                      </div>
                     </div>
                   );
                 })()}

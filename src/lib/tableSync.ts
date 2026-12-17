@@ -585,6 +585,37 @@ export function isEventFilterEnabled(cust: Customer, cloudEnabled?: boolean | nu
   return false;
 }
 
+/** Fitur Wedding Gift (halaman konfirmasi tanda kasih) — default nonaktif, diaktifkan dari Kelola Undangan. */
+export function isGiftConfirmEnabled(cust: Customer): boolean {
+  try {
+    const stored =
+      (cust.id ? localStorage.getItem(`joyever_gift_confirm_enabled_${cust.id}`) : null) ??
+      (cust.slug ? localStorage.getItem(`joyever_gift_confirm_enabled_${cust.slug}`) : null);
+    return stored === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** Baca status Wedding Gift dari baris konfigurasi cloud (agar sama di semua perangkat). */
+export async function syncGiftConfirmFlagFromCloud(cust: Customer): Promise<boolean> {
+  if (!cust.id || cust.id.includes('demo')) return isGiftConfirmEnabled(cust);
+  try {
+    const { data } = await getSupabase()
+      .from('guests')
+      .select('phone')
+      .eq('customer_id', cust.id)
+      .eq('code', RESERVED_CONFIG_CODE)
+      .maybeSingle();
+    const enabled = data?.phone ? JSON.parse(data.phone).giftConfirmEnabled === true : false;
+    localStorage.setItem(`joyever_gift_confirm_enabled_${cust.id}`, String(enabled));
+    if (cust.slug) localStorage.setItem(`joyever_gift_confirm_enabled_${cust.slug}`, String(enabled));
+    return enabled;
+  } catch {
+    return isGiftConfirmEnabled(cust);
+  }
+}
+
 export function getCustomerCoverPhoto(cust?: Customer | null): string {
   if (!cust) return '/wedding-cover.jpg';
   try {
@@ -733,7 +764,7 @@ export async function saveDeviceLimitToCloud(cust: Customer, limit: number): Pro
 
 export async function setCustomerFeatureToggle(
   cust: Customer,
-  feature: 'qrCheckin' | 'tableManagement' | 'guestCategory' | 'eventFilter',
+  feature: 'qrCheckin' | 'tableManagement' | 'guestCategory' | 'eventFilter' | 'giftConfirm',
   enabled: boolean
 ): Promise<void> {
   const keyMap = {
@@ -741,6 +772,7 @@ export async function setCustomerFeatureToggle(
     tableManagement: 'joyever_table_mgmt_enabled',
     guestCategory: 'joyever_guest_cat_enabled',
     eventFilter: 'joyever_event_filter_enabled',
+    giftConfirm: 'joyever_gift_confirm_enabled',
   };
   const prefix = keyMap[feature];
   try {
@@ -798,6 +830,7 @@ export async function setCustomerFeatureToggle(
       tableManagementEnabled: currentTable,
       guestCategoryEnabled: currentCategory,
       eventFilterEnabled: currentEventFilter,
+      ...(feature === 'giftConfirm' ? { giftConfirmEnabled: enabled } : {}),
       updatedAt: new Date().toISOString(),
     });
 

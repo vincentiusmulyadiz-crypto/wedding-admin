@@ -15,6 +15,7 @@ import { GuestLinksTab } from './components/GuestLinksTab';
 import { TableManagementTab } from './components/TableManagementTab';
 import { TutorialTab } from './components/TutorialTab';
 import { CustomerAdminTab } from './components/CustomerAdminTab';
+import { GiftsTab } from './components/GiftsTab';
 import { ConfigModal } from './components/ConfigModal';
 import { EntrancePassModal } from './components/EntrancePassModal';
 import {
@@ -29,6 +30,8 @@ import {
   isTableManagementEnabled,
   isGuestCategoryEnabled,
   isEventFilterEnabled,
+  isGiftConfirmEnabled,
+  syncGiftConfirmFlagFromCloud,
 } from './lib/tableSync';
 import {
   Loader2,
@@ -141,6 +144,23 @@ export function App() {
     () => (selectedCustomer ? isEventFilterEnabled(selectedCustomer) : false),
     [selectedCustomer, featureToggledTick]
   );
+
+  const hasGiftConfirm = useMemo(
+    () => (selectedCustomer ? isGiftConfirmEnabled(selectedCustomer) : false),
+    [selectedCustomer, featureToggledTick]
+  );
+
+  // Sinkronkan toggle Wedding Gift dari cloud saat undangan dipilih (perangkat baru / akun pasangan)
+  useEffect(() => {
+    if (!selectedCustomer) return;
+    let alive = true;
+    syncGiftConfirmFlagFromCloud(selectedCustomer).then(() => {
+      if (alive) setFeatureToggledTick((t) => t + 1);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [selectedCustomer]);
 
   const navigateToTab = useCallback((nextTab: TabType) => {
     setActiveTab(nextTab);
@@ -493,6 +513,7 @@ export function App() {
         }}
         hasQrCheckin={hasQrCheckin}
         hasTableManagement={hasTableManagement}
+        hasGiftConfirm={hasGiftConfirm}
       />
 
       {/* Main Content Area: pb-24 on mobile so bottom nav does not obstruct content */}
@@ -666,6 +687,15 @@ ON CONFLICT (slug) DO UPDATE SET owner_id = EXCLUDED.owner_id;`}
                 hasGuestCategory={hasGuestCategory}
               />
             )}
+
+            {activeTab === 'gifts' &&
+              (hasGiftConfirm ? (
+                <GiftsTab key={selectedCustomer.id || selectedCustomer.slug} customer={selectedCustomer} />
+              ) : (
+                <div className="text-center py-20 text-[#5e7d87] text-xs">
+                  Fitur Wedding Gift belum diaktifkan untuk undangan ini.
+                </div>
+              ))}
 
             {activeTab === 'customers' && isAdmin && (
               <CustomerAdminTab

@@ -5,6 +5,7 @@ const TAB_TO_PATH: Record<TabType, string> = {
   guests: '/tamu',
   links: '/tautan',
   tables: '/meja',
+  gifts: '/wedding-gift',
   tutorial: '/panduan',
   customers: '/pelanggan',
 };
