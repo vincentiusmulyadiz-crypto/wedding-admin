@@ -57,12 +57,6 @@ export const GiftsTab: React.FC<{ customer: Customer }> = ({ customer }) => {
 
   const total = useMemo(() => rows.reduce((s, r) => s + Number(r.amount || 0), 0), [rows]);
 
-  const perAccount = useMemo(() => {
-    const map = new Map<string, number>();
-    rows.forEach((r) => map.set(r.account_label, (map.get(r.account_label) || 0) + Number(r.amount || 0)));
-    return [...map.entries()].sort((a, b) => b[1] - a[1]);
-  }, [rows]);
-
   const handleDelete = async (row: GiftRow) => {
     if (!window.confirm(`Hapus konfirmasi dari ${row.name} (${rupiah(row.amount)})? Data tidak bisa dikembalikan.`)) return;
     const { error: err } = await getSupabase().from('gift_confirmations').delete().eq('id', row.id);
@@ -119,8 +113,8 @@ export const GiftsTab: React.FC<{ customer: Customer }> = ({ customer }) => {
       </div>
 
       {/* Ringkasan */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="sm:col-span-1 rounded-2xl p-4 bg-[#0f3b47] text-white shadow-sm">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="rounded-2xl p-4 bg-[#0f3b47] text-white shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-teal-100">
             Total Terkumpul <Wallet className="w-4 h-4" />
           </div>
@@ -135,21 +129,6 @@ export const GiftsTab: React.FC<{ customer: Customer }> = ({ customer }) => {
             {new Set(rows.map((r) => r.name.trim().toLowerCase())).size}
           </p>
           <p className="text-[11px] text-[#6d8b94]">nama tamu unik</p>
-        </div>
-        <div className="rounded-2xl p-4 bg-[#fffdfa] border border-[#e3dac8] shadow-sm">
-          <p className="text-xs font-semibold text-[#5e7d87] mb-1.5">Per Rekening</p>
-          {perAccount.length === 0 ? (
-            <p className="text-[11px] text-[#6d8b94]">Belum ada data</p>
-          ) : (
-            <ul className="space-y-1">
-              {perAccount.map(([label, sum]) => (
-                <li key={label} className="flex items-center justify-between gap-2 text-[11.5px]">
-                  <span className="truncate text-[#2b4c56]">{label}</span>
-                  <span className="font-bold text-[#0e2c34] shrink-0">{rupiah(sum)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       </div>
 
