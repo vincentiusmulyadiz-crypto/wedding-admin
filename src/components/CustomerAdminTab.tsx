@@ -27,6 +27,8 @@ import {
   Crown,
   Filter,
   HandHeart,
+  Search,
+  X,
 } from 'lucide-react';
 
 interface CustomerAdminTabProps {
@@ -41,6 +43,11 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
   currentUserId,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const q = search.trim().toLowerCase();
+  const shownCustomers = q
+    ? customers.filter((c) => `${c.couple_names || ''} ${c.slug || ''}`.toLowerCase().includes(q))
+    : customers;
   const [featureMap, setFeatureMap] = useState<
     Record<
       string,
@@ -268,9 +275,37 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
         </button>
       </div>
 
+      {/* Pencarian */}
+      <div className="relative">
+        <Search className="w-4 h-4 text-[#819ea7] absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Cari nama pasangan atau slug..."
+          aria-label="Cari undangan"
+          className="w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-[#fffdf9] border border-[#e3dac8] text-sm text-[#0f3b47] placeholder-[#819ea7] focus:outline-none focus:ring-2 focus:ring-[#0f3b47]"
+        />
+        {search && (
+          <button
+            type="button"
+            onClick={() => setSearch('')}
+            aria-label="Hapus pencarian"
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#5e7d87] hover:bg-[#f0ebd9]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+      {q && (
+        <p className="text-xs text-[#5e7d87] -mt-3">
+          {shownCustomers.length ? `${shownCustomers.length} dari ${customers.length} undangan` : `Tidak ada undangan yang cocok dengan "${search.trim()}"`}
+        </p>
+      )}
+
       {/* Customer List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {customers.map((c) => {
+        {shownCustomers.map((c) => {
           const isCopied = copiedId === c.id;
           return (
             <div
