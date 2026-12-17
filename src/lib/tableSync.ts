@@ -585,7 +585,7 @@ export function isEventFilterEnabled(cust: Customer, cloudEnabled?: boolean | nu
   return false;
 }
 
-/** Fitur Wedding Gift (halaman konfirmasi tanda kasih) — default nonaktif, diaktifkan dari Kelola Undangan. */
+/** Fitur Tanda Kasih (halaman konfirmasi amplop digital; TERPISAH dari hide_gift per tamu) — default nonaktif, diaktifkan dari Kelola Undangan. */
 export function isGiftConfirmEnabled(cust: Customer): boolean {
   try {
     const stored =
@@ -597,7 +597,7 @@ export function isGiftConfirmEnabled(cust: Customer): boolean {
   }
 }
 
-/** Baca status Wedding Gift dari baris konfigurasi cloud (agar sama di semua perangkat). */
+/** Baca status Tanda Kasih dari baris konfigurasi cloud (agar sama di semua perangkat). */
 export async function syncGiftConfirmFlagFromCloud(cust: Customer): Promise<boolean> {
   if (!cust.id || cust.id.includes('demo')) return isGiftConfirmEnabled(cust);
   try {
@@ -795,6 +795,28 @@ export async function setCustomerFeatureToggle(
 
   if (!cust.id || cust.id.includes('demo')) return;
 
+  // Tanda Kasih: tulis HANYA kunci giftConfirmEnabled di atas konfigurasi cloud apa adanya,
+  // agar guestMeta (mis. hide_gift aghni-rafi), meja, dan toggle lain tidak pernah tersentuh.
+  if (feature === 'giftConfirm') {
+    const supabase = getSupabase();
+    const { data: row, error } = await supabase
+      .from('guests')
+      .select('id, phone')
+      .eq('customer_id', cust.id)
+      .eq('code', RESERVED_CONFIG_CODE)
+      .maybeSingle();
+    if (error) throw new Error(error.message); // gagal baca → batal, jangan menimpa
+    const raw = row?.phone ? JSON.parse(row.phone) : {}; // JSON rusak → lempar → batal
+    const phone = JSON.stringify({ ...raw, giftConfirmEnabled: enabled, updatedAt: new Date().toISOString() });
+    const { error: writeErr } = row?.id
+      ? await supabase.from('guests').update({ phone }).eq('id', row.id)
+      : await supabase
+          .from('guests')
+          .insert({ customer_id: cust.id, name: RESERVED_CONFIG_CODE, code: RESERVED_CONFIG_CODE, phone });
+    if (writeErr) throw new Error(writeErr.message);
+    return;
+  }
+
   try {
     const supabase = getSupabase();
     const existing = await loadSharedConfigFromCloud(cust);
@@ -830,7 +852,6 @@ export async function setCustomerFeatureToggle(
       tableManagementEnabled: currentTable,
       guestCategoryEnabled: currentCategory,
       eventFilterEnabled: currentEventFilter,
-      ...(feature === 'giftConfirm' ? { giftConfirmEnabled: enabled } : {}),
       updatedAt: new Date().toISOString(),
     });
 

@@ -14,7 +14,7 @@ import {
   Armchair,
   Search,
   X,
-  Gift,
+  HandHeart,
 } from 'lucide-react';
 
 export type TabType = 'overview' | 'guests' | 'links' | 'tables' | 'gifts' | 'tutorial' | 'customers';
@@ -80,7 +80,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         ]
       : []),
     ...(hasGiftConfirm
-      ? [{ id: 'gifts' as TabType, label: 'Wedding Gift', icon: <Gift className="w-4 h-4 shrink-0" /> }]
+      ? [{ id: 'gifts' as TabType, label: 'Tanda Kasih', icon: <HandHeart className="w-4 h-4 shrink-0" /> }]
       : []),
     { id: 'tutorial', label: 'Tutorial', icon: <BookOpen className="w-4 h-4 shrink-0" /> },
     ...(isAdmin

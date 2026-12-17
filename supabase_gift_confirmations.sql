@@ -9,7 +9,8 @@
 --   • Tamu hanya bisa: mengirim konfirmasi (submit_gift_confirmation)
 --     dan melihat TOTAL + jumlah konfirmasi (gift_confirmation_total).
 --   • Mempelai (pemilik undangan) & admin melihat rincian per tamu di
---     RSVP Dashboard → tab Wedding Gift (aktifkan toggle di Kelola Undangan).
+--     RSVP Dashboard → tab Tanda Kasih (aktifkan toggle di Kelola Undangan).
+--   • Terpisah dari fitur 'Sembunyikan Wedding Gift' per tamu (guestMeta.hide_gift).
 -- =====================================================================
 
 create table if not exists public.gift_confirmations (

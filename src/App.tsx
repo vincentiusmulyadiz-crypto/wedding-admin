@@ -150,7 +150,7 @@ export function App() {
     [selectedCustomer, featureToggledTick]
   );
 
-  // Sinkronkan toggle Wedding Gift dari cloud saat undangan dipilih (perangkat baru / akun pasangan)
+  // Sinkronkan toggle Tanda Kasih dari cloud saat undangan dipilih (perangkat baru / akun pasangan)
   useEffect(() => {
     if (!selectedCustomer) return;
     let alive = true;
@@ -693,7 +693,7 @@ ON CONFLICT (slug) DO UPDATE SET owner_id = EXCLUDED.owner_id;`}
                 <GiftsTab key={selectedCustomer.id || selectedCustomer.slug} customer={selectedCustomer} />
               ) : (
                 <div className="text-center py-20 text-[#5e7d87] text-xs">
-                  Fitur Wedding Gift belum diaktifkan untuk undangan ini.
+                  Fitur Tanda Kasih belum diaktifkan untuk undangan ini.
                 </div>
               ))}
 

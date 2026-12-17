@@ -4,7 +4,7 @@ import { getSupabase } from '../lib/supabase';
 import { formatDateTimeIndonesian } from '../lib/format';
 import { exportToCsv } from '../lib/csv';
 import { showToast } from '../lib/toast';
-import { Gift, RotateCw, Search, Download, Trash2, Loader2, AlertTriangle, Wallet, Users } from 'lucide-react';
+import { HandHeart, RotateCw, Search, Download, Trash2, Loader2, AlertTriangle, Wallet, Users } from 'lucide-react';
 
 interface GiftRow {
   id: string;
@@ -17,7 +17,7 @@ interface GiftRow {
 
 const rupiah = (n: number) => `Rp${Number(n || 0).toLocaleString('id-ID')}`;
 
-/** Halaman Wedding Gift: daftar konfirmasi tanda kasih dari undangan (tabel gift_confirmations). */
+/** Halaman Tanda Kasih: daftar konfirmasi tanda kasih dari undangan (tabel gift_confirmations). */
 export const GiftsTab: React.FC<{ customer: Customer }> = ({ customer }) => {
   const [rows, setRows] = useState<GiftRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -35,7 +35,7 @@ export const GiftsTab: React.FC<{ customer: Customer }> = ({ customer }) => {
     if (err) {
       setError(
         /relation|does not exist|42P01|permission/i.test(err.message)
-          ? 'Tabel Wedding Gift belum disiapkan. Jalankan file supabase_gift_confirmations.sql di Supabase SQL Editor.'
+          ? 'Tabel Tanda Kasih belum disiapkan. Jalankan file supabase_gift_confirmations.sql di Supabase SQL Editor.'
           : err.message
       );
       setRows([]);
@@ -76,7 +76,7 @@ export const GiftsTab: React.FC<{ customer: Customer }> = ({ customer }) => {
 
   const handleExport = () => {
     exportToCsv(
-      `wedding-gift-${customer.slug}`,
+      `tanda-kasih-${customer.slug}`,
       ['Waktu', 'Nama', 'Nominal', 'Rekening Tujuan', 'Link Tamu'],
       filtered.map((r) => [formatDateTimeIndonesian(r.created_at), r.name, r.amount, r.account_label, r.guest_param || ''])
     );
@@ -88,10 +88,10 @@ export const GiftsTab: React.FC<{ customer: Customer }> = ({ customer }) => {
       <div className="bg-[#fffdfa] border border-[#e3dac8] rounded-3xl p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
           <div className="w-11 h-11 rounded-2xl bg-teal-50 border border-teal-200 text-teal-700 flex items-center justify-center shrink-0">
-            <Gift className="w-5 h-5" />
+            <HandHeart className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-lg font-bold text-[#0e2c34]">Wedding Gift</h2>
+            <h2 className="text-lg font-bold text-[#0e2c34]">Tanda Kasih</h2>
             <p className="text-xs text-[#5e7d87] leading-relaxed max-w-lg">
               Konfirmasi tanda kasih yang dikirim tamu lewat undangan. Nominal diisi sendiri oleh tamu —
               cocokkan dengan mutasi rekening.

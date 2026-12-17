@@ -26,7 +26,7 @@ import {
   Armchair,
   Crown,
   Filter,
-  Gift,
+  HandHeart,
 } from 'lucide-react';
 
 interface CustomerAdminTabProps {
@@ -536,7 +536,7 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
                             </button>
                           </div>
                         </div>
-                        {/* 5. Toggle Wedding Gift (halaman konfirmasi tanda kasih) */}
+                        {/* 5. Toggle Tanda Kasih (halaman konfirmasi amplop digital) - terpisah dari 'Sembunyikan Wedding Gift' per tamu */}
                         <div
                           className={`p-2.5 rounded-xl border flex flex-col justify-between transition-all ${
                             flags.giftConfirm
@@ -545,13 +545,13 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
                           }`}
                         >
                           <div className="flex items-center gap-1.5 mb-1.5">
-                            <Gift
+                            <HandHeart
                               className={`w-3.5 h-3.5 ${
                                 flags.giftConfirm ? 'text-teal-700' : 'text-[#6a8790]'
                               }`}
                             />
                             <span className="font-bold text-[11px] text-[#0f3b47]">
-                              Wedding Gift
+                              Tanda Kasih
                             </span>
                           </div>
 
@@ -570,7 +570,7 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
                               className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out items-center px-0.5 ${
                                 flags.giftConfirm ? 'bg-teal-700' : 'bg-[#c5b89e]'
                               } disabled:opacity-50`}
-                              title="Aktifkan / Nonaktifkan halaman Wedding Gift (konfirmasi tanda kasih)"
+                              title="Aktifkan / Nonaktifkan halaman Tanda Kasih (konfirmasi amplop digital)"
                             >
                               <span
                                 className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition duration-200 ease-in-out ${
