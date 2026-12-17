@@ -51,6 +51,7 @@ export interface GuestExtendedMeta {
   seat_indices?: number[]; // e.g. [1, 2]
   max_guests?: number;
   event_filter?: string;
+  hide_gift?: boolean; // Wedding Gift disembunyikan untuk tamu ini (fitur khusus akun, lihat GIFT_FILTER_CUSTOMERS)
 }
 
 export const RESERVED_CONFIG_CODE = '__JOYEVER_CONFIG_V1__';

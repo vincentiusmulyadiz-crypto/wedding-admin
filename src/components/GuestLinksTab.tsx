@@ -60,6 +60,7 @@ import {
   Filter,
   BookUser,
   CircleHelp,
+  Gift,
 } from 'lucide-react';
 
 const TAUTAN_TOUR_STEPS: TourStep[] = [
@@ -151,8 +152,12 @@ export interface InvitedGuest {
   seat_numbers?: string;
   seat_indices?: number[];
   event_filter?: string;
+  hide_gift?: boolean;
   opened_at?: string | null;
 }
+
+// Akun yang punya opsi "Sembunyikan Wedding Gift" per tamu (butuh supabase_hide_gift.sql + undangan yang mendukung)
+const GIFT_FILTER_CUSTOMERS = ['4e7f22ca-575d-45bc-a270-8a766c4d0584' /* aghni-rafi */, 'couple-test'];
 
 interface GuestLinksTabProps {
   customer: Customer;
@@ -560,6 +565,7 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
                 : seatExt.seat_indices
               : localGuest?.seat_indices,
             event_filter: (localGuest?.event_filter || ext?.event_filter || 'all') as any,
+            hide_gift: seatExt ? Boolean(seatExt.hide_gift) : Boolean(localGuest?.hide_gift),
           };
         });
       }
@@ -621,6 +627,7 @@ const buildGuestMeta = (g: InvitedGuest): GuestExtendedMeta => ({
   seat_indices: Array.isArray(g.seat_indices) ? g.seat_indices : undefined,
   max_guests: g.max_guests && g.max_guests > 0 ? g.max_guests : 2,
   event_filter: g.event_filter || 'all',
+  hide_gift: g.hide_gift || undefined,
 });
 
 const runSaveGuestsToCloud = async (
@@ -929,6 +936,9 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
   const [quickCategory, setQuickCategory] = useState<GuestCategory>('Reguler');
   const [quickTableId, setQuickTableId] = useState<string>('');
   const [quickEventFilter, setQuickEventFilter] = useState<string>('all');
+  const [quickHideGift, setQuickHideGift] = useState(false);
+  const giftFilterOn =
+    GIFT_FILTER_CUSTOMERS.includes(customer.id) || GIFT_FILTER_CUSTOMERS.includes(customer.slug || '');
   const [eventSessions, setEventSessions] = useState<EventSessionItem[]>(() =>
     loadStoredEventSessions(customer)
   );
@@ -996,6 +1006,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
   // Batch Import Text & Options
   const [batchText, setBatchText] = useState<string>('');
   const [batchEventFilter, setBatchEventFilter] = useState<string>('all');
+  const [batchHideGift, setBatchHideGift] = useState(false);
   const [replaceExisting, setReplaceExisting] = useState<boolean>(false);
 
   // Search & Filter
@@ -1610,6 +1621,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
       category: activeGuestCategory ? quickCategory : 'Reguler',
       table_id: quickTableId || undefined,
       event_filter: activeEventFilter ? quickEventFilter : 'all',
+      hide_gift: giftFilterOn && quickHideGift ? true : undefined,
       code: encodeGuestCode(trimmed, finalQuickPax),
     };
 
@@ -1622,6 +1634,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     setQuickCategory('Reguler');
     setQuickTableId('');
     setQuickEventFilter('all');
+    setQuickHideGift(false);
     showToast(
       quickIsGroup
         ? `Tautan Grup "${trimmed}" (Maks: ${finalQuickPax} Pax/Anggota) berhasil dibuat!`
@@ -1637,6 +1650,17 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     );
     updateAndPersistGuests(nextList);
     showToast('Penempatan meja tamu berhasil diperbarui!', 'success');
+  };
+
+  const handleToggleHideGift = (guestId: string) => {
+    const target = guests.find((g) => g.id === guestId);
+    if (!target) return;
+    const next = !target.hide_gift;
+    updateAndPersistGuests(guests.map((g) => (g.id === guestId ? { ...g, hide_gift: next || undefined } : g)));
+    showToast(
+      next ? `Wedding Gift disembunyikan untuk "${target.name}"` : `Wedding Gift ditampilkan lagi untuk "${target.name}"`,
+      'success'
+    );
   };
 
   const handleQuickAssignEventFilter = (guestId: string, eventFilter: string) => {
@@ -1836,6 +1860,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
         phone,
         max_guests: maxGuests,
         event_filter: activeEventFilter ? batchEventFilter : 'all',
+        hide_gift: giftFilterOn && batchHideGift ? true : undefined,
         code: encodeGuestCode(name, maxGuests),
       };
     });
@@ -1845,6 +1870,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
     updateAndPersistGuests(nextList);
     setBatchText('');
+    setBatchHideGift(false);
     setShowBatchModal(false);
     showToast(`Berhasil menambahkan ${imported.length} tamu!`, 'success');
   };
@@ -2136,6 +2162,22 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
               <span>{quickIsGroup ? 'Buat Link Grup' : 'Tambah Tamu'}</span>
             </button>
           </div>
+
+          {giftFilterOn && (
+            <label className="sm:col-span-12 inline-flex items-center gap-2.5 min-h-[44px] px-3 rounded-xl bg-[#faf6ee] border border-[#ded4be] text-xs text-[#0e2c34] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={quickHideGift}
+                onChange={(e) => setQuickHideGift(e.target.checked)}
+                className="w-4 h-4 accent-[#0f3b47] cursor-pointer"
+              />
+              <Gift className="w-4 h-4 text-[#52717b] shrink-0" aria-hidden="true" />
+              <span>
+                <strong>Sembunyikan Wedding Gift</strong> untuk {quickIsGroup ? 'grup' : 'tamu'} ini
+                <span className="text-[#52717b]"> (bagian amplop digital & kado tidak tampil di undangannya)</span>
+              </span>
+            </label>
+          )}
         </form>
       </div>
 
@@ -2597,6 +2639,22 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                           </span>
                         );
                       })()}
+                      {giftFilterOn && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleHideGift(guest.id)}
+                          aria-pressed={Boolean(guest.hide_gift)}
+                          title="Klik untuk menampilkan / menyembunyikan Wedding Gift di undangan tamu ini"
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 min-h-[26px] rounded-full border whitespace-nowrap cursor-pointer transition ${
+                            guest.hide_gift
+                              ? 'bg-[#fdf3e1] text-[#7a4b12] border-[#e8c98f] hover:bg-[#fbe9c8]'
+                              : 'bg-white text-[#52717b] border-[#ded4be] hover:bg-[#faf6ee]'
+                          }`}
+                        >
+                          <Gift className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>{guest.hide_gift ? 'Gift: Disembunyikan' : 'Gift: Tampil'}</span>
+                        </button>
+                      )}
                     </div>
 
                     {/* Preview Tautan Undangan & Kode QR Pass */}
@@ -2805,6 +2863,25 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
                 <p className="text-[10px] text-[#52717b] leading-tight">
                   Semua nama tamu yang ditempel sekaligus akan disetel ke pilihan acara ini.
                 </p>
+              </div>
+            )}
+
+            {giftFilterOn && (
+              <div className="bg-[#faf6ee] border border-[#ded4be] rounded-2xl p-3">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={batchHideGift}
+                    onChange={(e) => setBatchHideGift(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#0f3b47] cursor-pointer"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-[#0e2c34] block">Sembunyikan Wedding Gift untuk semua nama ini</span>
+                    <span className="text-[11px] text-[#52717b] block leading-tight">
+                      Tamu campuran? Tempel dua kali: sekali tanpa centang, sekali dengan centang.
+                    </span>
+                  </div>
+                </label>
               </div>
             )}
 
