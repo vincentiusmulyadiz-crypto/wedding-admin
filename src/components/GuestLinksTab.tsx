@@ -904,7 +904,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
   // Base URL text box
   const [baseUrl, setBaseUrl] = useState<string>(() =>
-    loadStoredBaseUrl(customer, userId || undefined)
+    loadStoredBaseUrl(customer, userId || undefined) || previewBaseUrl
   );
 
   const [linkFormat, setLinkFormat] = useState<'random' | 'named'>(() => {
@@ -1030,7 +1030,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     setEventSessions(loadStoredEventSessions(customer));
 
     const localUrl = loadStoredBaseUrl(customer, userId || undefined);
-    setBaseUrl(localUrl);
+    setBaseUrl(localUrl || getBaseUrlPreviewFormat(customer));
 
     const localTemplate = normalizeLineBreaks(
       localStorage.getItem(currentTemplateKey) || DEFAULT_WA_TEMPLATE
@@ -2314,14 +2314,14 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
             <label className="block text-xs font-bold text-[#0e2c34]">
               Link Undangan (Base URL)
             </label>
-            {baseUrl.trim() && (
+            {baseUrl.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '') !== previewBaseUrl.replace(/^https?:\/\//i, '') && (
               <button
                 type="button"
-                onClick={() => handleBaseUrlChange('')}
-                className="text-[11px] text-rose-700 hover:underline font-medium"
-                title="Kosongkan link agar kembali ke arahan default"
+                onClick={() => handleBaseUrlChange(previewBaseUrl)}
+                className="text-[11px] text-rose-700 hover:underline font-medium min-h-[32px]"
+                title="Kembalikan ke link otomatis"
               >
-                Kosongkan
+                Kembalikan otomatis
               </button>
             )}
           </div>
@@ -2334,12 +2334,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
             className="w-full px-3.5 py-2.5 rounded-xl bg-[#faf6ee] border border-[#ded4be] text-xs font-mono text-[#0e2c34] placeholder-[#819ea7] focus:outline-none focus:ring-2 focus:ring-[#0f3b47]"
           />
           <p className="text-[11px] text-[#52717b] leading-relaxed">
-            Arahan: <span className="text-[#0e2c34] font-medium">masukkan link undangan anda (namapasangan.joyever.id)</span>
-            {baseUrl.trim() ? (
-              <span className="text-teal-800 font-semibold ml-2">✓ Tersimpan untuk akun ini</span>
-            ) : (
-              <span className="text-[#698892] ml-1">(Kotak dikosongkan secara default)</span>
-            )}
+            Sudah terisi otomatis. Ubah hanya jika link undangan Anda berbeda.
           </p>
         </div>
       </div>
