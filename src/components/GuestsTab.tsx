@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import type { AttendanceType, Customer, Rsvp } from '../types/database';
+import type { Customer, Rsvp } from '../types/database';
 import { getSupabase } from '../lib/supabase';
-import { formatDateTimeIndonesian, getDetailedAttendanceInfo, classifyEventAttendance } from '../lib/format';
+import { formatDateTimeIndonesian, getDetailedAttendanceInfo, getCleanWishText, withoutWish } from '../lib/format';
 import { decodeGuestCode } from '../lib/guestCode';
 import { loadStoredGuests } from './GuestLinksTab';
 import {
@@ -148,11 +148,6 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
     }
     return opts;
   }, [eventSessions]);
-
-  const getCleanWishText = useCallback((msg: string | null | undefined): string => {
-    if (!msg) return '';
-    return msg.replace(/^\[Hadir:[^\]]+\]\s*/i, '').trim();
-  }, []);
 
   const resolveGroupBadge = useCallback(
     (item: Rsvp): string | null => {
@@ -442,57 +437,38 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
     setDeletingChat(true);
 
     try {
-      let preservedAttendance: AttendanceType = chatToDelete.attendance;
-      if (chatToDelete.attendance === 'hadir' && chatToDelete.message) {
-        const { category } = classifyEventAttendance(chatToDelete.attendance, chatToDelete.message);
-        if (category === 'semuanya') preservedAttendance = 'hadir_semua';
-        else if (category === 'resepsi_akad') preservedAttendance = 'hadir_keduanya';
-        else if (category === 'resepsi_saja') preservedAttendance = 'hadir_resepsi';
-        else if (category === 'akad_saja') preservedAttendance = 'hadir_pemberkatan';
-        else if (category === 'adat_saja') preservedAttendance = 'hadir_adat';
-      }
+      const options = withoutWish(chatToDelete.attendance, chatToDelete.message, eventSessions);
+      const applyLocally = (change: (typeof options)[number]) => {
+        setAllRsvps((prev) => prev.map((r) => (r.id === chatToDelete.id ? { ...r, ...change } : r)));
+        setSelectedGuest((prev) => (prev?.id === chatToDelete.id ? { ...prev, ...change } : prev));
+      };
 
       if (String(chatToDelete.id).startsWith('demo-') || customer.id.includes('demo') || customer.slug === 'romeo-juliet') {
-        setAllRsvps((prev) =>
-          prev.map((r) =>
-            r.id === chatToDelete.id ? { ...r, message: null, attendance: preservedAttendance } : r
-          )
-        );
-        if (selectedGuest?.id === chatToDelete.id) {
-          setSelectedGuest((prev) => (prev ? { ...prev, message: null, attendance: preservedAttendance } : null));
-        }
+        applyLocally(options[0]);
         setChatToDelete(null);
         showToast(`Ucapan dari "${chatToDelete.name}" berhasil dihapus`, 'success');
         return;
       }
 
       const supabase = getSupabase();
-      let updatedSuccess = false;
-      let finalAttendance: AttendanceType = preservedAttendance;
+      let saved: (typeof options)[number] | undefined;
 
-      // 1. Try direct UPDATE
-      const { data: updatedRows, error: updateErr } = await supabase
-        .from('rsvps')
-        .update({ message: null, attendance: preservedAttendance })
-        .eq('id', chatToDelete.id)
-        .select();
-
-      if (!updateErr && updatedRows && updatedRows.length > 0) {
-        updatedSuccess = true;
-      } else if (updateErr && preservedAttendance !== chatToDelete.attendance) {
-        const { data: retryRows, error: retryErr } = await supabase
-          .from('rsvps')
-          .update({ message: null })
-          .eq('id', chatToDelete.id)
-          .select();
-        if (!retryErr && retryRows && retryRows.length > 0) {
-          updatedSuccess = true;
-          finalAttendance = chatToDelete.attendance;
-        }
+      // 1. Try direct UPDATE (opsi berikutnya dipakai bila database menolak status kehadirannya)
+      let updateError = '';
+      for (const change of options) {
+        const { data, error } = await supabase.from('rsvps').update(change).eq('id', chatToDelete.id).select();
+        updateError = error?.message || '';
+        if (!error && data?.length) saved = change;
+        if (!error) break;
+      }
+      // Ditolak atau koneksi putus: berhenti di sini, jangan sampai baris tamunya ikut terhapus
+      if (updateError) {
+        showToast('Gagal menghapus ucapan: ' + updateError, 'error');
+        return;
       }
 
       // 2. Fallback to DELETE + INSERT if UPDATE RLS policy is not active yet
-      if (!updatedSuccess) {
+      if (!saved) {
         const { error: delErr } = await supabase
           .from('rsvps')
           .delete()
@@ -503,41 +479,35 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
           return;
         }
 
-        const basePayload = {
-          id: chatToDelete.id,
-          customer_id: chatToDelete.customer_id,
-          name: chatToDelete.name,
-          attendance: preservedAttendance,
-          guests: chatToDelete.guests,
-          message: null,
-          guest_param: chatToDelete.guest_param,
-          created_at: chatToDelete.created_at,
-        };
-
-        let { error: insErr } = await supabase.from('rsvps').insert(basePayload);
-        if (insErr && preservedAttendance !== chatToDelete.attendance) {
-          finalAttendance = chatToDelete.attendance;
-          const retryIns = await supabase.from('rsvps').insert({
-            ...basePayload,
-            attendance: chatToDelete.attendance,
+        let insErrMessage = '';
+        const insertRow = (change: Pick<Rsvp, 'attendance' | 'message'>) =>
+          supabase.from('rsvps').insert({
+            id: chatToDelete.id,
+            customer_id: chatToDelete.customer_id,
+            name: chatToDelete.name,
+            guests: chatToDelete.guests,
+            guest_param: chatToDelete.guest_param,
+            created_at: chatToDelete.created_at,
+            attendance: change.attendance,
+            message: change.message,
           });
-          insErr = retryIns.error;
+        for (const change of options) {
+          const { error } = await insertRow(change);
+          if (!error) {
+            saved = change;
+            break;
+          }
+          insErrMessage = error.message;
         }
 
-        if (insErr) {
-          showToast('Gagal menyimpan perubahan ucapan: ' + insErr.message, 'error');
+        if (!saved) {
+          await insertRow(chatToDelete); // kembalikan data tamu seperti semula
+          showToast('Gagal menyimpan perubahan ucapan: ' + insErrMessage, 'error');
           return;
         }
       }
 
-      setAllRsvps((prev) =>
-        prev.map((r) =>
-          r.id === chatToDelete.id ? { ...r, message: null, attendance: finalAttendance } : r
-        )
-      );
-      if (selectedGuest?.id === chatToDelete.id) {
-        setSelectedGuest((prev) => (prev ? { ...prev, message: null, attendance: finalAttendance } : null));
-      }
+      applyLocally(saved);
       showToast(`Ucapan chat dari "${chatToDelete.name}" berhasil dihapus (kehadiran tetap tersimpan)`, 'success');
       setChatToDelete(null);
     } catch (err) {

@@ -279,6 +279,36 @@ export function classifyEventAttendance(
   return { category: 'umum', label: '', matchedSessionIds: [] };
 }
 
+const EVENT_TAG = /^\[Hadir:[^\]]+\]\s*/i;
+
+/** Ucapan tamu tanpa catatan "[Hadir: ...]". */
+export function getCleanWishText(message?: string | null): string {
+  return (message || '').replace(EVENT_TAG, '').trim();
+}
+
+/**
+ * Isi baris RSVP setelah ucapannya dihapus, urut dari yang diutamakan. Acara yang dihadiri tidak boleh berubah:
+ * cukup lewat status kehadiran bila bisa, kalau tidak (mis. 2 dari 3 acara) catatan "[Hadir: ...]" dipertahankan.
+ */
+export function withoutWish(
+  attendance: AttendanceType,
+  message?: string | null,
+  eventSessions?: EventSessionItem[]
+): { attendance: AttendanceType; message: string | null }[] {
+  const tag = (message || '').match(EVENT_TAG)?.[0].trim() || null;
+  const tagged = { attendance, message: tag };
+  if (!attendance.startsWith('hadir')) return [{ attendance, message: null }];
+
+  const eventsOf = (att: AttendanceType, msg?: string | null) => {
+    const { matchedSessionIds, label } = classifyEventAttendance(att, msg, eventSessions);
+    return matchedSessionIds.join() || label;
+  };
+  const before = eventsOf(attendance, message);
+  const statuses: AttendanceType[] = [attendance, 'hadir_semua', 'hadir_keduanya', 'hadir_resepsi', 'hadir_pemberkatan', 'hadir_adat'];
+  const same = statuses.find((att) => eventsOf(att) === before);
+  return same ? [{ attendance: same, message: null }, tagged] : [tagged];
+}
+
 export function getAttendanceBadge(attendance: AttendanceType | string): {
   group: 'hadir' | 'tidak_hadir' | 'belum_pasti';
   label: string;

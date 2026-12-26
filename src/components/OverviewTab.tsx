@@ -7,6 +7,7 @@ import {
   formatTimeOnly,
   calculateCountdown,
   getDetailedAttendanceInfo,
+  getCleanWishText,
 } from '../lib/format';
 import { loadSharedConfigFromCloud, loadStoredEventSessions, type EventSessionItem } from '../lib/tableSync';
 import { StatCardsSkeleton } from './Skeleton';
@@ -131,7 +132,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ customer, onSelectTab 
       });
 
       // Ambil ucapan terbaru
-      const wishesWithText = rows.filter((r) => r.message && r.message.trim().length > 0).slice(0, 3);
+      const wishesWithText = rows.filter((r) => getCleanWishText(r.message)).slice(0, 3);
       if (wishesWithText.length < 3) {
         const remaining = rows.filter((r) => !wishesWithText.some((w) => w.id === r.id)).slice(0, 3 - wishesWithText.length);
         setLatestWishes([...wishesWithText, ...remaining]);
@@ -406,7 +407,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ customer, onSelectTab 
                   </div>
 
                   <p className="text-xs sm:text-sm text-[#1e424c] leading-relaxed italic">
-                    {item.message ? `"${item.message}"` : <span className="text-[#89a4ad] not-italic">(Tidak ada pesan tertulis)</span>}
+                    {getCleanWishText(item.message) ? `"${getCleanWishText(item.message)}"` : <span className="text-[#89a4ad] not-italic">(Tidak ada pesan tertulis)</span>}
                   </p>
                 </div>
               );
