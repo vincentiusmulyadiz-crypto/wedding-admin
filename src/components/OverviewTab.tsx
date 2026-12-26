@@ -8,6 +8,7 @@ import {
   calculateCountdown,
   getDetailedAttendanceInfo,
 } from '../lib/format';
+import { loadSharedConfigFromCloud, loadStoredEventSessions, type EventSessionItem } from '../lib/tableSync';
 import { StatCardsSkeleton } from './Skeleton';
 import {
   CheckCircle2,
@@ -39,6 +40,19 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ customer, onSelectTab 
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [hasNewInsert, setHasNewInsert] = useState<boolean>(false);
   const pollTimerRef = useRef<number | null>(null);
+  const [eventSessions, setEventSessions] = useState<EventSessionItem[]>(() => loadStoredEventSessions(customer));
+
+  // Daftar acara milik pasangan ini, supaya label kehadiran sama dengan Daftar Tamu
+  useEffect(() => {
+    let isCancelled = false;
+    setEventSessions(loadStoredEventSessions(customer));
+    loadSharedConfigFromCloud(customer).then((shared) => {
+      if (!isCancelled) setEventSessions(shared.eventSessions);
+    });
+    return () => {
+      isCancelled = true;
+    };
+  }, [customer]);
 
   const fetchOverviewData = useCallback(async (isSilent = false) => {
     if (!customer?.id) return;
@@ -357,7 +371,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ customer, onSelectTab 
         ) : (
           <div className="space-y-3">
             {latestWishes.slice(0, 3).map((item) => {
-              const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message);
+              const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message, eventSessions);
               return (
                 <div
                   key={item.id}
