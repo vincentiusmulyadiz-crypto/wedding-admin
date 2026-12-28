@@ -16,6 +16,7 @@ import {
   loadStoredTables,
   loadSharedConfigFromCloud,
   saveSharedConfigToCloud,
+  patchGuestMetaInCloud,
   isQrCheckinEnabled,
   isTableManagementEnabled,
   isGuestCategoryEnabled,
@@ -500,7 +501,8 @@ export const saveGuestsForCustomer = (
 // SINKRONISASI CLOUD TERISOLASI PER CUSTOMER ID (V3)
 // ==============================================================================
 
-// Muat daftar tamu langsung dari cloud khusus untuk customer.id ini saja
+// Muat daftar tamu langsung dari cloud khusus untuk customer.id ini saja.
+// null = GAGAL dibaca (jangan dianggap kosong), [] = benar-benar kosong.
 export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[] | null> => {
   try {
     const supabase = getSupabase();
@@ -518,8 +520,9 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
         .select('id, name, phone, code, opened_at')
         .eq('customer_id', cust.id)
         .neq('code', RESERVED_CONFIG_CODE);
+      if (dbErr || !dbGuests) return null;
 
-      if (!dbErr && dbGuests && dbGuests.length > 0) {
+      if (dbGuests.length > 0) {
         const localList = loadStoredGuests(cust);
         const localMap = new Map<string, InvitedGuest>();
         localList.forEach((g) => {
@@ -532,10 +535,7 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
           const ext = sharedMeta[lowerKey] || (g.code ? sharedMeta[g.code] : undefined);
           const cloudQuota = decodeGuestQuota(g.code);
           const localQuota = localGuest?.max_guests;
-          const resolvedQuota =
-            localQuota && localQuota !== 2
-              ? localQuota
-              : cloudQuota || ext?.max_guests || localQuota || 2;
+          const resolvedQuota = cloudQuota || ext?.max_guests || localQuota || 2;
           const isGroup =
             g.phone === 'GROUP_WA' || Boolean(localGuest?.is_group) || Boolean(ext?.is_group);
           // Meja & kursi: cloud jadi acuan (pengantin & WO bisa beda perangkat). Cari lewat kode dulu
@@ -570,7 +570,7 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
         });
       }
     } catch {
-      // Abaikan jika tabel belum ada
+      return null;
     }
 
     // 2. Fallback migrasi legacy dari user_metadata jika tabel public.guests masih kosong
@@ -601,6 +601,7 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
                 table_id: g.table_id ?? ext?.table_id ?? '',
               };
             });
+            setSyncedGuests(cust, []);
             await saveGuestsToCloud(cust, migrated);
             return migrated;
           }
@@ -611,8 +612,9 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
     }
   } catch (e) {
     console.warn('Error loading guests from cloud:', e);
+    return null;
   }
-  return null;
+  return [];
 };
 
 // Simpan daftar tamu secara permanen khusus untuk customer.id ini saja
@@ -630,95 +632,119 @@ const buildGuestMeta = (g: InvitedGuest): GuestExtendedMeta => ({
   hide_gift: g.hide_gift || undefined,
 });
 
+// Daftar terakhir yang diketahui sama dengan cloud, per akun. Simpan = kirim selisih terhadap daftar ini.
+const syncedGuests = new Map<string, InvitedGuest[]>();
+export const setSyncedGuests = (cust: Customer, list: InvitedGuest[]) =>
+  syncedGuests.set(getCustomerStorageId(cust), list);
+
+// Perubahan yang belum sampai ke cloud; dikirim ulang saat halaman dibuka lagi.
+const getPendingKey = (cust: Customer) => `guests_pending_v1_${getCustomerStorageId(cust)}`;
+type PendingSave = { base: InvitedGuest[]; next: InvitedGuest[] };
+export const loadPendingSave = (cust: Customer): PendingSave | null => {
+  try {
+    const p = JSON.parse(localStorage.getItem(getPendingKey(cust)) || 'null');
+    return p && Array.isArray(p.base) && Array.isArray(p.next) ? p : null;
+  } catch {
+    return null;
+  }
+};
+const storePendingSave = (cust: Customer, pending: PendingSave | null) => {
+  try {
+    if (pending) localStorage.setItem(getPendingKey(cust), JSON.stringify(pending));
+    else localStorage.removeItem(getPendingKey(cust));
+  } catch (e) {
+    console.warn('Could not store pending guest save:', e);
+  }
+};
+
+const withValidCode = (g: InvitedGuest): InvitedGuest & { code: string } => {
+  const quota = g.max_guests && g.max_guests > 0 ? g.max_guests : 2;
+  const ok = g.code && decodeGuestCode(g.code) === g.name.trim() && decodeGuestQuota(g.code) === quota;
+  return { ...g, code: ok ? g.code! : encodeGuestCode(g.name, quota) };
+};
+const nameKey = (g: InvitedGuest) => g.name.trim().toLowerCase();
+const chunk = <T,>(list: T[], size: number): T[][] =>
+  Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+
+/**
+ * Kirim HANYA tamu yang ditambah, diubah, atau dihapus di perangkat ini.
+ * Jangan pernah hapus-semua-lalu-isi-ulang: daftar di perangkat lain bisa lebih baru.
+ * Aman diulang; penghapusan dijalankan terakhir agar kegagalan di tengah tidak menghilangkan tamu.
+ */
 const runSaveGuestsToCloud = async (
   cust: Customer,
-  guestList: InvitedGuest[]
+  base: InvitedGuest[],
+  next: (InvitedGuest & { code: string })[]
 ): Promise<boolean> => {
   try {
     const supabase = getSupabase();
+    const baseById = new Map(base.map((g) => [g.id, g]));
+    const nextIds = new Set(next.map((g) => g.id));
+    const removed = base.filter((g) => !nextIds.has(g.id));
+    const removedOpened = new Map(removed.map((g) => [nameKey(g), g.opened_at]));
 
-    // Simpan ke tabel database public.guests khusus customer_id ini (tidak lagi menimbun di JWT user_metadata)
-    // PENTING: Baca dan pertahankan opened_at yang sudah ada di database agar status "Sudah Dibuka" tidak pernah hilang!
-    try {
-      const { data: existingDbGuests } = await supabase
+    const toRow = (g: InvitedGuest) => ({
+      customer_id: cust.id,
+      name: g.name,
+      phone: g.is_group ? 'GROUP_WA' : g.phone || '',
+      code: g.code,
+    });
+    const rowText = (g: InvitedGuest) => JSON.stringify(toRow(g));
+    const metaText = (g: InvitedGuest) => JSON.stringify(buildGuestMeta(g));
+
+    const added = next.filter((g) => !baseById.has(g.id));
+    const changed = next.filter((g) => {
+      const prev = baseById.get(g.id);
+      return prev && (rowText(prev) !== rowText(g) || metaText(prev) !== metaText(g));
+    });
+
+    const inserts = [...added];
+    for (const g of changed) {
+      const prev = baseById.get(g.id)!;
+      if (rowText(prev) === rowText(g)) continue;
+      const { name, phone, code } = toRow(g);
+      const query = supabase.from('guests').update({ name, phone, code }).eq('customer_id', cust.id);
+      const { data, error } = await (prev.code ? query.eq('code', prev.code) : query.eq('id', prev.id)).select('id');
+      if (error) throw error;
+      if (!data?.length) inserts.push(g); // barisnya sudah tidak ada di cloud: isi kembali
+    }
+
+    for (const part of chunk(inserts, 200)) {
+      const rows = part.map((g) => ({
+        ...toRow(g),
+        opened_at: g.opened_at || removedOpened.get(nameKey(g)) || null,
+      }));
+      const { error } = await supabase
         .from('guests')
-        .select('name, code, opened_at')
-        .eq('customer_id', cust.id)
-        .neq('code', RESERVED_CONFIG_CODE)
-        .not('opened_at', 'is', null);
+        .upsert(rows, { onConflict: 'customer_id,code', ignoreDuplicates: true });
+      if (error) throw error;
+    }
 
-      const existingOpenedMap = new Map<string, string>();
-      if (Array.isArray(existingDbGuests)) {
-        existingDbGuests.forEach((row: any) => {
-          if (row.opened_at) {
-            if (row.code) existingOpenedMap.set(row.code, row.opened_at);
-            if (row.name) existingOpenedMap.set(row.name.trim().toLowerCase(), row.opened_at);
-          }
-        });
-      }
+    const usedNames = new Set(next.map(nameKey));
+    const usedCodes = new Set(next.map((g) => g.code));
+    const staleKeys = [...removed, ...changed.map((g) => baseById.get(g.id)!)]
+      .flatMap((g) => [usedNames.has(nameKey(g)) ? '' : nameKey(g), !g.code || usedCodes.has(g.code) ? '' : g.code])
+      .filter(Boolean);
+    const sets = [...added, ...changed].flatMap((g) => {
+      const prev = baseById.get(g.id);
+      const meta = buildGuestMeta(g);
+      return [
+        { key: nameKey(g), from: prev && nameKey(prev), meta },
+        { key: g.code, from: prev?.code, meta },
+      ];
+    });
+    if (!(await patchGuestMetaInCloud(cust, sets, staleKeys))) return false;
 
-      const { error: delErr } = await supabase
+    const removedCodes = removed.map((g) => g.code).filter((c): c is string => Boolean(c) && !usedCodes.has(c!));
+    for (const codes of chunk(removedCodes, 50)) {
+      const { error } = await supabase
         .from('guests')
         .delete()
         .eq('customer_id', cust.id)
-        .neq('code', RESERVED_CONFIG_CODE);
-      if (delErr) {
-        console.warn('[saveGuestsToCloud] Supabase delete warning:', delErr.message);
-      }
-
-      const guestMetaMap: Record<string, GuestExtendedMeta> = {};
-
-      if (guestList.length > 0) {
-        const rows = guestList.map((g) => {
-          const quota = g.max_guests && g.max_guests > 0 ? g.max_guests : 2;
-          const validCode =
-            g.code &&
-            decodeGuestCode(g.code) === g.name.trim() &&
-            decodeGuestQuota(g.code) === quota
-              ? g.code
-              : encodeGuestCode(g.name, quota);
-          const preservedOpenedAt =
-            g.opened_at ||
-            (g.code ? existingOpenedMap.get(g.code) : null) ||
-            existingOpenedMap.get(validCode) ||
-            existingOpenedMap.get(g.name.trim().toLowerCase()) ||
-            null;
-
-          const meta = buildGuestMeta(g);
-          guestMetaMap[g.name.trim().toLowerCase()] = meta;
-          if (validCode) guestMetaMap[validCode] = { ...meta };
-
-          return {
-            customer_id: cust.id,
-            name: g.name,
-            phone: g.is_group ? 'GROUP_WA' : (g.phone || ''),
-            code: validCode,
-            opened_at: preservedOpenedAt,
-          };
-        });
-        // UNIQUE(customer_id, code): satu kode kembar (nama + jatah sama) menggagalkan seluruh insert
-        const seenCodes = new Set<string>();
-        const uniqueRows = rows.filter((row) => {
-          if (seenCodes.has(row.code)) return false;
-          seenCodes.add(row.code);
-          return true;
-        });
-        const { error: insErr } = await supabase.from('guests').insert(uniqueRows);
-        if (insErr) {
-          // Delete di atas sudah jalan: jangan laporkan "tersimpan" jika insert gagal
-          console.error('[saveGuestsToCloud] Supabase insert failed:', insErr.message);
-          return false;
-        }
-      }
-
-      // Sinkronkan juga metadata kategori & meja ke baris konfigurasi bersama agar Usher di QR Check-in bisa langsung membacanya
-      const currentTables = loadStoredTables(cust);
-      if (!(await saveSharedConfigToCloud(cust, currentTables, guestMetaMap))) return false;
-    } catch (cloudErr) {
-      console.warn('[saveGuestsToCloud] Unexpected cloud sync error:', cloudErr);
-      return false;
+        .neq('code', RESERVED_CONFIG_CODE)
+        .in('code', codes);
+      if (error) throw error;
     }
-
     return true;
   } catch (e) {
     console.error('Error saving guests to cloud:', e);
@@ -735,8 +761,41 @@ export const enqueueCloudSave = (cust: Customer, task: () => Promise<boolean>): 
   return next;
 };
 
-export const saveGuestsToCloud = (cust: Customer, guestList: InvitedGuest[]): Promise<boolean> =>
-  enqueueCloudSave(cust, () => runSaveGuestsToCloud(cust, guestList));
+const latestSaves = new Map<string, InvitedGuest[]>();
+export const saveGuestsToCloud = (cust: Customer, guestList: InvitedGuest[]): Promise<boolean> => {
+  if (!cust.id || cust.id.includes('demo')) return Promise.resolve(true);
+  const key = getCustomerStorageId(cust);
+  const next = guestList.map(withValidCode);
+  latestSaves.set(key, next);
+  storePendingSave(cust, { base: syncedGuests.get(key) ?? [], next });
+  return enqueueCloudSave(cust, async () => {
+    const ok = await runSaveGuestsToCloud(cust, syncedGuests.get(key) ?? [], next);
+    if (ok) {
+      syncedGuests.set(key, next);
+      // Masih ada simpanan yang lebih baru di antrean? Simpan selisih sisanya saja.
+      const latest = latestSaves.get(key)!;
+      storePendingSave(cust, latest === next ? null : { base: next, next: latest });
+    }
+    return ok;
+  });
+};
+
+/** Tunggu antrean simpan, kirim ulang yang tertunda, lalu baca cloud. null = gagal, daftar layar dipertahankan. */
+const syncAndLoadGuests = async (cust: Customer): Promise<InvitedGuest[] | null> => {
+  const key = cust.id || cust.slug || 'default';
+  for (;;) {
+    await cloudGuestSaveQueues.get(key);
+    const pending = loadPendingSave(cust);
+    if (pending) {
+      setSyncedGuests(cust, pending.base);
+      if (!(await saveGuestsToCloud(cust, pending.next))) return null;
+    }
+    const before = cloudGuestSaveQueues.get(key);
+    const list = await loadGuestsFromCloud(cust);
+    // Ada tamu ditambah/diubah selagi memuat → baca ulang agar tidak hilang dari layar
+    if (cloudGuestSaveQueues.get(key) === before) return list;
+  }
+};
 
 /**
  * Simpan perubahan meja & kursi saja: hanya baris konfigurasi (__JOYEVER_CONFIG__) yang diperbarui.
@@ -1024,8 +1083,11 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     const currentTemplateKey = getWaTemplateStorageKey(customer);
 
     // 1. Muat data lokal seketika dari cache browser (terisolasi per customer.id)
-    const localGuests = loadStoredGuests(customer, userId || undefined);
+    const pending = loadPendingSave(customer);
+    const localGuests = pending?.next ?? loadStoredGuests(customer, userId || undefined);
     setGuests(localGuests);
+    setSyncedGuests(customer, pending?.base ?? localGuests);
+    if (pending) setSyncStatus('saving');
     setTables(loadStoredTables(customer));
     setEventSessions(loadStoredEventSessions(customer));
 
@@ -1054,11 +1116,15 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
           setActiveGuestCategory(sharedConfig.guestCategoryEnabled);
         }
 
-        const cloudGuests = await loadGuestsFromCloud(customer);
+        const cloudGuests = await syncAndLoadGuests(customer);
         if (isCancelled) return;
         setTables(loadStoredTables(customer));
 
-        if (cloudGuests && cloudGuests.length > 0) {
+        if (cloudGuests === null) {
+          // Gagal memuat: tetap tampilkan daftar di perangkat ini, JANGAN unggah ke cloud
+          setSyncStatus('offline');
+        } else if (cloudGuests.length > 0) {
+          setSyncedGuests(customer, cloudGuests);
           let needsCloudCodeSync = false;
           const normalizedCloudGuests = cloudGuests.map((g) => {
             const cleanName = (g.name || '').trim();
@@ -1082,9 +1148,11 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
         } else if (localGuests.length > 0 && !isSampleGuestList(localGuests)) {
           // Ada data lokal v3 untuk customer ini tapi di cloud belum ada, upload ke cloud
           setSyncStatus('saving');
+          setSyncedGuests(customer, []);
           const ok = await saveGuestsToCloud(customer, localGuests);
           if (!isCancelled) setSyncStatus(ok ? 'synced' : 'offline');
-        } else if (cloudGuests !== null) {
+        } else {
+          setSyncedGuests(customer, []);
           setGuests([]);
           saveGuestsForCustomer(customer, [], userId || undefined);
           setSyncStatus('synced');
@@ -1126,6 +1194,9 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
       setSyncStatus('saving');
       const ok = await saveGuestsToCloud(customer, nextList);
       setSyncStatus(ok ? 'synced' : 'offline');
+      if (!ok) {
+        showToast('Belum tersimpan ke akun. Cek internet, lalu muat ulang halaman ini. Perubahan Anda akan dikirim ulang.', 'error');
+      }
     },
     [customer, userId]
   );
@@ -1910,7 +1981,7 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
             {syncStatus === 'offline' && (
               <span className="inline-flex items-center gap-1.5 text-[11px] text-amber-700 font-medium bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
                 <AlertTriangle className="w-3 h-3 text-amber-600" />
-                <span>Tersimpan di browser (offline)</span>
+                <span>Belum tersambung ke akun. Cek internet, lalu muat ulang halaman.</span>
               </span>
             )}
           </div>

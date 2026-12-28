@@ -762,6 +762,54 @@ export async function saveDeviceLimitToCloud(cust: Customer, limit: number): Pro
   }
 }
 
+/**
+ * Ubah guestMeta tamu tertentu saja. Meja, denah, sakelar fitur, dan data tamu lain di cloud tidak disentuh.
+ * `from`: kunci lama yang datanya (mis. status check-in) dibawa saat nama/kode tamu berubah.
+ */
+export async function patchGuestMetaInCloud(
+  cust: Customer,
+  sets: { key: string; from?: string; meta: GuestExtendedMeta }[],
+  removeKeys: string[],
+  retries = 5
+): Promise<boolean> {
+  if (!cust.id || cust.id.includes('demo')) return true;
+  if (sets.length === 0 && removeKeys.length === 0) return true;
+  try {
+    const supabase = getSupabase();
+    const { data: row, error } = await supabase
+      .from('guests')
+      .select('id, phone')
+      .eq('customer_id', cust.id)
+      .eq('code', RESERVED_CONFIG_CODE)
+      .maybeSingle();
+    if (error) return false;
+    if (!row) {
+      return saveSharedConfigToCloud(
+        cust,
+        loadStoredTables(cust),
+        Object.fromEntries(sets.map((s) => [s.key, s.meta]))
+      );
+    }
+    const raw = row.phone ? JSON.parse(row.phone) : {}; // JSON rusak → lempar → batal (tidak menimpa)
+    const old: Record<string, GuestExtendedMeta> = raw.guestMeta || {};
+    const guestMeta = { ...old };
+    removeKeys.forEach((k) => delete guestMeta[k]);
+    sets.forEach((s) => {
+      guestMeta[s.key] = { ...(old[s.from ?? s.key] || old[s.key]), ...s.meta };
+    });
+    const phone = JSON.stringify({ ...raw, guestMeta, updatedAt: new Date().toISOString() });
+    // Tulis hanya jika belum diubah perangkat lain sejak dibaca; kalau sudah, baca ulang lalu gabungkan lagi
+    let query = supabase.from('guests').update({ phone }).eq('id', row.id);
+    if (raw.updatedAt) query = query.like('phone', `%"updatedAt":"${raw.updatedAt}"%`);
+    const { data: written, error: writeErr } = await query.select('id');
+    if (writeErr) return false;
+    if (written?.length) return true;
+    return retries > 0 ? patchGuestMetaInCloud(cust, sets, removeKeys, retries - 1) : false;
+  } catch {
+    return false;
+  }
+}
+
 export async function setCustomerFeatureToggle(
   cust: Customer,
   feature: 'qrCheckin' | 'tableManagement' | 'guestCategory' | 'eventFilter' | 'giftConfirm',
