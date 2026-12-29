@@ -737,78 +737,126 @@ export async function loadDeviceLimitFromCloud(cust: Customer): Promise<number> 
   }
 }
 
-export async function saveDeviceLimitToCloud(cust: Customer, limit: number): Promise<boolean> {
-  if (!cust.id || cust.id.includes('demo')) return true;
-  try {
-    const supabase = getSupabase();
-    const { data: row, error } = await supabase
-      .from('guests')
-      .select('id, phone')
-      .eq('customer_id', cust.id)
-      .eq('code', RESERVED_CONFIG_CODE)
-      .maybeSingle();
-    if (error) return false;
-    let raw: Record<string, any> = {};
-    if (row?.phone) raw = JSON.parse(row.phone); // JSON rusak → lempar → batal (tidak menimpa)
-    const phone = JSON.stringify({ ...raw, deviceLimit: limit, updatedAt: new Date().toISOString() });
-    const { error: writeErr } = row?.id
-      ? await supabase.from('guests').update({ phone }).eq('id', row.id)
-      : await supabase
-          .from('guests')
-          .insert({ customer_id: cust.id, name: RESERVED_CONFIG_CODE, code: RESERVED_CONFIG_CODE, phone });
-    return !writeErr;
-  } catch {
-    return false;
-  }
-}
+/** Isi awal bila akun belum punya baris konfigurasi. */
+const newCloudConfig = (cust: Customer): Record<string, any> => ({
+  tables: loadStoredTables(cust),
+  floorElements: loadStoredFloorElements(cust),
+  guestMeta: {},
+  qrCheckinEnabled: isQrCheckinEnabled(cust),
+  tableManagementEnabled: isTableManagementEnabled(cust),
+  guestCategoryEnabled: isGuestCategoryEnabled(cust),
+  eventFilterEnabled: isEventFilterEnabled(cust),
+});
 
 /**
- * Ubah guestMeta tamu tertentu saja. Meja, denah, sakelar fitur, dan data tamu lain di cloud tidak disentuh.
- * `from`: kunci lama yang datanya (mis. status check-in) dibawa saat nama/kode tamu berubah.
+ * Satu-satunya jalan menulis konfigurasi bersama di cloud: baca terbaru → ubah bagian yang perlu → tulis
+ * hanya jika belum diubah perangkat lain sejak dibaca. Kalau sudah, baca ulang lalu gabungkan lagi.
  */
-export async function patchGuestMetaInCloud(
+export async function updateCloudConfig(
   cust: Customer,
-  sets: { key: string; from?: string; meta: GuestExtendedMeta }[],
-  removeKeys: string[],
-  retries = 5
+  change: (raw: Record<string, any>) => Record<string, any>
 ): Promise<boolean> {
   if (!cust.id || cust.id.includes('demo')) return true;
-  if (sets.length === 0 && removeKeys.length === 0) return true;
   try {
     const supabase = getSupabase();
-    const { data: row, error } = await supabase
-      .from('guests')
-      .select('id, phone')
-      .eq('customer_id', cust.id)
-      .eq('code', RESERVED_CONFIG_CODE)
-      .maybeSingle();
-    if (error) return false;
-    if (!row) {
-      return saveSharedConfigToCloud(
-        cust,
-        loadStoredTables(cust),
-        Object.fromEntries(sets.map((s) => [s.key, s.meta]))
-      );
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 50 + Math.random() * 200 * attempt));
+      const { data: row, error } = await supabase
+        .from('guests')
+        .select('id, phone')
+        .eq('customer_id', cust.id)
+        .eq('code', RESERVED_CONFIG_CODE)
+        .maybeSingle();
+      if (error) return false; // gagal baca → batal, jangan menimpa
+      const raw = row ? (row.phone ? JSON.parse(row.phone) : {}) : newCloudConfig(cust); // JSON rusak → lempar → batal
+      const phone = JSON.stringify({
+        ...change(raw),
+        slug: cust.slug || raw.slug,
+        coupleNames: cust.couple_names || raw.coupleNames,
+        updatedAt: new Date().toISOString(),
+      });
+      if (!row) {
+        const { error: insertErr } = await supabase
+          .from('guests')
+          .insert({ customer_id: cust.id, name: RESERVED_CONFIG_CODE, code: RESERVED_CONFIG_CODE, phone });
+        if (!insertErr) return true;
+        if (insertErr.code !== '23505') return false; // 23505: baru saja dibuat perangkat lain → ulangi
+        continue;
+      }
+      let query = supabase.from('guests').update({ phone }).eq('id', row.id);
+      if (raw.updatedAt) query = query.like('phone', `%"updatedAt":"${raw.updatedAt}"%`);
+      const { data: written, error: writeErr } = await query.select('id');
+      if (writeErr) return false;
+      if (written?.length) return true;
     }
-    const raw = row.phone ? JSON.parse(row.phone) : {}; // JSON rusak → lempar → batal (tidak menimpa)
-    const old: Record<string, GuestExtendedMeta> = raw.guestMeta || {};
-    const guestMeta = { ...old };
-    removeKeys.forEach((k) => delete guestMeta[k]);
-    sets.forEach((s) => {
-      guestMeta[s.key] = { ...(old[s.from ?? s.key] || old[s.key]), ...s.meta };
-    });
-    const phone = JSON.stringify({ ...raw, guestMeta, updatedAt: new Date().toISOString() });
-    // Tulis hanya jika belum diubah perangkat lain sejak dibaca; kalau sudah, baca ulang lalu gabungkan lagi
-    let query = supabase.from('guests').update({ phone }).eq('id', row.id);
-    if (raw.updatedAt) query = query.like('phone', `%"updatedAt":"${raw.updatedAt}"%`);
-    const { data: written, error: writeErr } = await query.select('id');
-    if (writeErr) return false;
-    if (written?.length) return true;
-    return retries > 0 ? patchGuestMetaInCloud(cust, sets, removeKeys, retries - 1) : false;
-  } catch {
-    return false;
+  } catch (e) {
+    console.warn('Could not update cloud config:', e);
   }
+  return false;
 }
+
+export const saveDeviceLimitToCloud = (cust: Customer, limit: number): Promise<boolean> =>
+  updateCloudConfig(cust, (raw) => ({ ...raw, deviceLimit: limit }));
+
+/** `from`: kunci lama yang datanya dibawa saat nama/kode berubah. `meta`: kolom yang berubah saja. `full`: bila belum ada di cloud. */
+export interface GuestMetaSet {
+  key: string;
+  from?: string;
+  meta: GuestExtendedMeta;
+  full: GuestExtendedMeta;
+}
+
+const applyMetaSets = (
+  old: Record<string, GuestExtendedMeta> = {},
+  sets: GuestMetaSet[],
+  removeKeys: string[] = []
+): Record<string, GuestExtendedMeta> => {
+  const guestMeta = { ...old };
+  removeKeys.forEach((k) => delete guestMeta[k]);
+  sets.forEach((s) => {
+    const prev = old[s.from ?? s.key] || old[s.key];
+    guestMeta[s.key] = prev ? { ...prev, ...s.meta } : s.full;
+  });
+  return guestMeta;
+};
+
+/** Ubah guestMeta tamu tertentu saja. Meja, denah, sakelar fitur, dan data tamu lain di cloud tidak disentuh. */
+export async function patchGuestMetaInCloud(cust: Customer, sets: GuestMetaSet[], removeKeys: string[]): Promise<boolean> {
+  if (sets.length === 0 && removeKeys.length === 0) return true;
+  return updateCloudConfig(cust, (raw) => ({ ...raw, guestMeta: applyMetaSets(raw.guestMeta, sets, removeKeys) }));
+}
+
+/** Terapkan selisih base → next di atas daftar cloud terbaru (per id), tanpa menyentuh item dari perangkat lain. */
+const mergeById = <T extends { id: string }>(cloud: T[] | undefined, base: T[], next: T[]): T[] => {
+  if (!Array.isArray(cloud) || cloud.length === 0) return next;
+  const baseText = new Map(base.map((x) => [x.id, JSON.stringify(x)]));
+  const nextIds = new Set(next.map((x) => x.id));
+  const cloudIds = new Set(cloud.map((x) => x.id));
+  const changed = new Map(next.filter((x) => baseText.get(x.id) !== JSON.stringify(x)).map((x) => [x.id, x]));
+  return [
+    ...cloud.filter((x) => nextIds.has(x.id) || !baseText.has(x.id)).map((x) => changed.get(x.id) || x),
+    ...[...changed.values()].filter((x) => !cloudIds.has(x.id)),
+  ];
+};
+
+export interface FloorPlan {
+  tables: WeddingTable[];
+  elements: FloorElement[];
+}
+
+/** Simpan meja, denah, dan kursi tamu yang berubah saja. */
+export const saveFloorPlanToCloud = (
+  cust: Customer,
+  base: FloorPlan,
+  next: FloorPlan,
+  metaSets: GuestMetaSet[]
+): Promise<boolean> =>
+  updateCloudConfig(cust, (raw) => ({
+    ...raw,
+    tables: mergeById(raw.tables, base.tables, next.tables),
+    floorElements: mergeById(raw.floorElements, base.elements, next.elements),
+    guestMeta: applyMetaSets(raw.guestMeta, metaSets),
+  }));
 
 export async function setCustomerFeatureToggle(
   cust: Customer,
@@ -822,6 +870,17 @@ export async function setCustomerFeatureToggle(
     eventFilter: 'joyever_event_filter_enabled',
     giftConfirm: 'joyever_gift_confirm_enabled',
   };
+  const flag = {
+    qrCheckin: 'qrCheckinEnabled',
+    tableManagement: 'tableManagementEnabled',
+    guestCategory: 'guestCategoryEnabled',
+    eventFilter: 'eventFilterEnabled',
+    giftConfirm: 'giftConfirmEnabled',
+  }[feature];
+  if (!(await updateCloudConfig(cust, (raw) => ({ ...raw, [flag]: enabled })))) {
+    throw new Error(`Could not save feature toggle [${feature}]`);
+  }
+
   const prefix = keyMap[feature];
   try {
     if (cust.id) localStorage.setItem(`${prefix}_${cust.id}`, String(enabled));
@@ -842,91 +901,13 @@ export async function setCustomerFeatureToggle(
   } catch {}
 
   if (!cust.id || cust.id.includes('demo')) return;
-
-  // Tanda Kasih: tulis HANYA kunci giftConfirmEnabled di atas konfigurasi cloud apa adanya,
-  // agar guestMeta (mis. hide_gift aghni-rafi), meja, dan toggle lain tidak pernah tersentuh.
-  if (feature === 'giftConfirm') {
-    const supabase = getSupabase();
-    const { data: row, error } = await supabase
-      .from('guests')
-      .select('id, phone')
-      .eq('customer_id', cust.id)
-      .eq('code', RESERVED_CONFIG_CODE)
-      .maybeSingle();
-    if (error) throw new Error(error.message); // gagal baca → batal, jangan menimpa
-    const raw = row?.phone ? JSON.parse(row.phone) : {}; // JSON rusak → lempar → batal
-    const phone = JSON.stringify({ ...raw, giftConfirmEnabled: enabled, updatedAt: new Date().toISOString() });
-    const { error: writeErr } = row?.id
-      ? await supabase.from('guests').update({ phone }).eq('id', row.id)
-      : await supabase
-          .from('guests')
-          .insert({ customer_id: cust.id, name: RESERVED_CONFIG_CODE, code: RESERVED_CONFIG_CODE, phone });
-    if (writeErr) throw new Error(writeErr.message);
-    return;
-  }
-
+  // Broadcast across devices / QR Checkin tabs
   try {
-    const supabase = getSupabase();
-    const existing = await loadSharedConfigFromCloud(cust);
-
-    let existingRowId: string | null = null;
-    let rawExisting: Record<string, any> = {};
-    try {
-      const { data: row } = await supabase
-        .from('guests')
-        .select('id, phone')
-        .eq('customer_id', cust.id)
-        .eq('code', RESERVED_CONFIG_CODE)
-        .maybeSingle();
-      if (row?.id) existingRowId = row.id;
-      if (row?.phone) {
-        const parsed = JSON.parse(row.phone);
-        if (parsed && typeof parsed === 'object') rawExisting = parsed;
-      }
-    } catch {}
-
-    const currentQr = feature === 'qrCheckin' ? enabled : existing.qrCheckinEnabled;
-    const currentTable = feature === 'tableManagement' ? enabled : existing.tableManagementEnabled;
-    const currentCategory = feature === 'guestCategory' ? enabled : existing.guestCategoryEnabled;
-    const currentEventFilter = feature === 'eventFilter' ? enabled : existing.eventFilterEnabled;
-
-    const payloadStr = JSON.stringify({
-      ...rawExisting,
-      slug: cust.slug || rawExisting.slug,
-      coupleNames: cust.couple_names || rawExisting.coupleNames,
-      tables: existing.tables || [],
-      guestMeta: existing.guestMeta || {},
-      qrCheckinEnabled: currentQr,
-      tableManagementEnabled: currentTable,
-      guestCategoryEnabled: currentCategory,
-      eventFilterEnabled: currentEventFilter,
-      updatedAt: new Date().toISOString(),
-    });
-
-    if (existingRowId) {
-      await supabase.from('guests').update({ phone: payloadStr }).eq('id', existingRowId);
-    } else {
-      await supabase.from('guests').insert({
-        customer_id: cust.id,
-        name: RESERVED_CONFIG_CODE,
-        code: RESERVED_CONFIG_CODE,
-        phone: payloadStr,
-      });
-    }
-
-    // Broadcast across devices / QR Checkin tabs
-    try {
-      const channel = supabase.channel(`joyever_checkin_sync_${cust.id}`);
-      await channel.send({
-        type: 'broadcast',
-        event: 'checkin_updated',
-        payload: { updatedAt: new Date().toISOString() },
-      });
-    } catch {
-      // Ignore broadcast error
-    }
-  } catch (e) {
-    console.warn(`Could not save feature toggle [${feature}] to cloud:`, e);
+    await getSupabase()
+      .channel(`joyever_checkin_sync_${cust.id}`)
+      .send({ type: 'broadcast', event: 'checkin_updated', payload: { updatedAt: new Date().toISOString() } });
+  } catch {
+    // Ignore broadcast error
   }
 }
 
@@ -1019,52 +1000,9 @@ export function formatEventFilterLabel(
   return names.join(' & ');
 }
 
-export async function saveEventSessionsToCloud(
-  cust: Customer,
-  sessions: EventSessionItem[]
-): Promise<void> {
+export async function saveEventSessionsToCloud(cust: Customer, sessions: EventSessionItem[]): Promise<boolean> {
   saveStoredEventSessions(cust, sessions);
-  if (!cust.id || cust.id.includes('demo')) return;
-
-  try {
-    const supabase = getSupabase();
-    let existingRowId: string | null = null;
-    let rawExisting: Record<string, any> = {};
-    try {
-      const { data: row } = await supabase
-        .from('guests')
-        .select('id, phone')
-        .eq('customer_id', cust.id)
-        .eq('code', RESERVED_CONFIG_CODE)
-        .maybeSingle();
-      if (row?.id) existingRowId = row.id;
-      if (row?.phone) {
-        const parsed = JSON.parse(row.phone);
-        if (parsed && typeof parsed === 'object') rawExisting = parsed;
-      }
-    } catch {}
-
-    const payloadStr = JSON.stringify({
-      ...rawExisting,
-      slug: cust.slug || rawExisting.slug,
-      coupleNames: cust.couple_names || rawExisting.coupleNames,
-      eventSessions: sessions,
-      updatedAt: new Date().toISOString(),
-    });
-
-    if (existingRowId) {
-      await supabase.from('guests').update({ phone: payloadStr }).eq('id', existingRowId);
-    } else {
-      await supabase.from('guests').insert({
-        customer_id: cust.id,
-        name: RESERVED_CONFIG_CODE,
-        code: RESERVED_CONFIG_CODE,
-        phone: payloadStr,
-      });
-    }
-  } catch (e) {
-    console.warn('Could not save event sessions to cloud:', e);
-  }
+  return updateCloudConfig(cust, (raw) => ({ ...raw, eventSessions: sessions }));
 }
 
 export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
@@ -1198,91 +1136,4 @@ export async function loadSharedConfigFromCloud(cust: Customer): Promise<{
   }
 
   return { tables, floorElements, eventSessions, guestMeta, qrCheckinEnabled, tableManagementEnabled, guestCategoryEnabled, eventFilterEnabled };
-}
-
-/**
- * Saves shared tables & guest metadata into public.guests reserved row
- * so all usher devices & couple accounts share it in real time.
- */
-export async function saveSharedConfigToCloud(
-  cust: Customer,
-  tables: WeddingTable[],
-  guestMeta?: Record<string, GuestExtendedMeta>,
-  floorElements?: FloorElement[],
-  /** true: gabungkan guestMeta dengan yang sudah ada di cloud (tidak menghapus data tamu lain) */
-  mergeGuestMeta = false
-): Promise<boolean> {
-  saveStoredTables(cust, tables);
-  if (floorElements !== undefined) {
-    saveStoredFloorElements(cust, floorElements);
-  }
-
-  if (!cust.id || cust.id.includes('demo')) return true;
-
-  try {
-    const supabase = getSupabase();
-
-    let existingRowId: string | null = null;
-    let rawExisting: Record<string, any> = {};
-    const { data: row, error: readErr } = await supabase
-      .from('guests')
-      .select('id, phone')
-      .eq('customer_id', cust.id)
-      .eq('code', RESERVED_CONFIG_CODE)
-      .maybeSingle();
-    // Gagal baca (mis. koneksi putus): batalkan agar konfigurasi lama tidak tertimpa data kosong
-    if (readErr) {
-      console.warn('Could not read table config before saving:', readErr.message);
-      return false;
-    }
-    if (row?.id) existingRowId = row.id;
-    if (row?.phone) {
-      try {
-        const parsed = JSON.parse(row.phone);
-        if (parsed && typeof parsed === 'object') rawExisting = parsed;
-      } catch {
-        console.warn('Table config is not valid JSON; refusing to overwrite it.');
-        return false;
-      }
-    }
-
-    // Simpan tata letak saja: pertahankan data kursi tamu yang sudah ada di cloud
-    const loadExistingMeta = async (): Promise<Record<string, GuestExtendedMeta>> =>
-      row ? rawExisting.guestMeta ?? {} : (await loadSharedConfigFromCloud(cust)).guestMeta || {};
-    const mergedGuestMeta =
-      guestMeta && !mergeGuestMeta
-        ? guestMeta
-        : { ...(await loadExistingMeta()), ...(guestMeta || {}) };
-
-    const payloadStr = JSON.stringify({
-      ...rawExisting,
-      slug: cust.slug || rawExisting.slug,
-      coupleNames: cust.couple_names || rawExisting.coupleNames,
-      tables,
-      floorElements: floorElements !== undefined ? floorElements : (rawExisting.floorElements || []),
-      guestMeta: mergedGuestMeta,
-      qrCheckinEnabled: isQrCheckinEnabled(cust),
-      tableManagementEnabled: isTableManagementEnabled(cust),
-      guestCategoryEnabled: isGuestCategoryEnabled(cust),
-      eventFilterEnabled: isEventFilterEnabled(cust),
-      updatedAt: new Date().toISOString(),
-    });
-
-    const { error: writeErr } = existingRowId
-      ? await supabase.from('guests').update({ phone: payloadStr }).eq('id', existingRowId)
-      : await supabase.from('guests').insert({
-          customer_id: cust.id,
-          name: RESERVED_CONFIG_CODE,
-          code: RESERVED_CONFIG_CODE,
-          phone: payloadStr,
-        });
-    if (writeErr) {
-      console.warn('Could not sync table config to cloud:', writeErr.message);
-      return false;
-    }
-    return true;
-  } catch (e) {
-    console.warn('Could not sync table config to cloud:', e);
-    return false;
-  }
 }

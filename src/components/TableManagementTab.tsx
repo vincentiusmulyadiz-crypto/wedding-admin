@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { Customer, Rsvp } from '../types/database';
 import { getSupabase } from '../lib/supabase';
 import { buildSeatNeeds, guestFitsTableSession, type SeatNeed } from '../lib/seating';
@@ -9,10 +9,10 @@ import {
   type FloorElement,
   loadStoredTables,
   saveStoredTables,
+  saveStoredFloorElements,
   loadStoredFloorElements,
   loadStoredEventSessions,
   type EventSessionItem,
-  saveSharedConfigToCloud,
   loadSharedConfigFromCloud,
   formatSeatCode,
   getShapePrefix,
@@ -26,7 +26,7 @@ import {
   loadStoredGuests,
   saveGuestsForCustomer,
   saveSeatingToCloud,
-  enqueueCloudSave,
+  type SeatingState,
   loadGuestsFromCloud,
 } from './GuestLinksTab';
 import { showToast } from '../lib/toast';
@@ -112,20 +112,32 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
   const [seatListTableId, setSeatListTableId] = useState<string | null>(null);
   const [guestSearch, setGuestSearch] = useState('');
 
+  // Keadaan terakhir yang sama dengan cloud, per akun: yang dikirim hanya selisih terhadap ini
+  const baselineRef = useRef<{ current: SeatingState }>({ current: { tables: [], elements: [], guests: [] } });
+
   useEffect(() => {
     let isCancelled = false;
-    setTables(loadStoredTables(customer));
-    setFloorElements(loadStoredFloorElements(customer));
+    const local: SeatingState = {
+      tables: loadStoredTables(customer),
+      elements: loadStoredFloorElements(customer),
+      guests: loadStoredGuests(customer, userId || undefined),
+    };
+    const baseline = { current: local };
+    baselineRef.current = baseline;
+    setTables(local.tables);
+    setFloorElements(local.elements);
     setEventSessions(loadStoredEventSessions(customer));
-    setGuests(loadStoredGuests(customer, userId || undefined));
+    setGuests(local.guests);
 
     const syncData = async () => {
       const shared = await loadSharedConfigFromCloud(customer);
       if (!isCancelled && shared.tables && shared.tables.length > 0) {
         setTables(shared.tables);
+        baseline.current = { ...baseline.current, tables: shared.tables };
       }
       if (!isCancelled && shared.floorElements) {
         setFloorElements(shared.floorElements);
+        baseline.current = { ...baseline.current, elements: shared.floorElements };
       }
       if (!isCancelled && Array.isArray(shared.eventSessions)) {
         setEventSessions(shared.eventSessions);
@@ -133,6 +145,7 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
       const cloudGuests = await loadGuestsFromCloud(customer);
       if (!isCancelled && cloudGuests && cloudGuests.length > 0) {
         setGuests(cloudGuests);
+        baseline.current = { ...baseline.current, guests: cloudGuests };
       }
     };
     syncData();
@@ -199,7 +212,11 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     setSavingStatus('saving');
     saveStoredTables(customer, nextTables);
     saveGuestsForCustomer(customer, nextGuests, userId || undefined);
-    const ok = await saveSeatingToCloud(customer, nextTables, nextGuests);
+    const ok = await saveSeatingToCloud(customer, baselineRef.current, {
+      tables: nextTables,
+      elements: nextElements,
+      guests: nextGuests,
+    });
     setSavingStatus(ok ? 'saved' : 'error');
     if (!ok) showToast('Gagal menyimpan ke akun. Cek koneksi internet lalu coba lagi.', 'error');
   };
@@ -211,9 +228,13 @@ export const TableManagementTab: React.FC<TableManagementTabProps> = ({
     setTables(nextTables);
     setFloorElements(nextElements);
     setSavingStatus('saving');
-    const ok = await enqueueCloudSave(customer, () =>
-      saveSharedConfigToCloud(customer, nextTables, undefined, nextElements)
-    );
+    saveStoredTables(customer, nextTables);
+    saveStoredFloorElements(customer, nextElements);
+    const ok = await saveSeatingToCloud(customer, baselineRef.current, {
+      tables: nextTables,
+      elements: nextElements,
+      guests,
+    });
     setSavingStatus(ok ? 'saved' : 'error');
     if (!ok) showToast('Gagal menyimpan denah ke akun. Cek koneksi internet lalu coba lagi.', 'error');
   };

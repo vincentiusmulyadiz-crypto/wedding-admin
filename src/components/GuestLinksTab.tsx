@@ -15,8 +15,10 @@ import {
   RESERVED_CONFIG_CODE,
   loadStoredTables,
   loadSharedConfigFromCloud,
-  saveSharedConfigToCloud,
   patchGuestMetaInCloud,
+  saveFloorPlanToCloud,
+  type FloorPlan,
+  type GuestMetaSet,
   isQrCheckinEnabled,
   isTableManagementEnabled,
   isGuestCategoryEnabled,
@@ -532,18 +534,17 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
         return dbGuests.map((g: any) => {
           const lowerKey = (g.name || '').trim().toLowerCase();
           const localGuest = localMap.get(lowerKey);
-          const ext = sharedMeta[lowerKey] || (g.code ? sharedMeta[g.code] : undefined);
+          // Cloud jadi acuan (pengantin & WO bisa beda perangkat). Cari lewat kode dulu agar dua tamu
+          // bernama mirip ("vincent" & "Vincent") tidak tertukar; browser hanya cadangan.
+          const ext = (g.code ? sharedMeta[g.code] : undefined) || sharedMeta[lowerKey];
           const cloudQuota = decodeGuestQuota(g.code);
           const localQuota = localGuest?.max_guests;
           const resolvedQuota = cloudQuota || ext?.max_guests || localQuota || 2;
           const isGroup =
             g.phone === 'GROUP_WA' || Boolean(localGuest?.is_group) || Boolean(ext?.is_group);
-          // Meja & kursi: cloud jadi acuan (pengantin & WO bisa beda perangkat). Cari lewat kode dulu
-          // agar dua tamu bernama mirip ("vincent" & "Vincent") tidak tertukar; browser hanya cadangan.
-          const seatExt = (g.code ? sharedMeta[g.code] : undefined) || sharedMeta[lowerKey];
           // Aplikasi QR Check-In hanya menulis seat_numbers ("A1-03, A1-04") saat memindah kursi;
           // jadikan itu acuan agar seat_indices lama tidak membuat posisi kursi melenceng.
-          const seatIdxFromCodes = (seatExt?.seat_numbers || '')
+          const seatIdxFromCodes = (ext?.seat_numbers || '')
             .split(',')
             .map((s) => parseInt(s.trim().split('-').pop() || '', 10))
             .filter((n) => n > 0);
@@ -554,18 +555,18 @@ export const loadGuestsFromCloud = async (cust: Customer): Promise<InvitedGuest[
             code: g.code,
             opened_at: g.opened_at || null,
             max_guests: resolvedQuota,
-            category: localGuest?.category || ext?.category || 'Reguler',
-            group_name: localGuest?.group_name ?? ext?.group_name ?? '',
+            category: ext?.category || localGuest?.category || 'Reguler',
+            group_name: ext?.group_name ?? localGuest?.group_name ?? '',
             is_group: isGroup,
-            table_id: seatExt ? seatExt.table_id || '' : localGuest?.table_id ?? '',
-            seat_numbers: seatExt ? seatExt.seat_numbers : localGuest?.seat_numbers,
-            seat_indices: seatExt
+            table_id: ext ? ext.table_id || '' : localGuest?.table_id ?? '',
+            seat_numbers: ext ? ext.seat_numbers : localGuest?.seat_numbers,
+            seat_indices: ext
               ? seatIdxFromCodes.length
                 ? seatIdxFromCodes
-                : seatExt.seat_indices
+                : ext.seat_indices
               : localGuest?.seat_indices,
-            event_filter: (localGuest?.event_filter || ext?.event_filter || 'all') as any,
-            hide_gift: seatExt ? Boolean(seatExt.hide_gift) : Boolean(localGuest?.hide_gift),
+            event_filter: (ext?.event_filter || localGuest?.event_filter || 'all') as any,
+            hide_gift: ext ? Boolean(ext.hide_gift) : Boolean(localGuest?.hide_gift),
           };
         });
       }
@@ -631,6 +632,19 @@ const buildGuestMeta = (g: InvitedGuest): GuestExtendedMeta => ({
   event_filter: g.event_filter || 'all',
   hide_gift: g.hide_gift || undefined,
 });
+
+/** Hanya kolom meta yang berubah, agar kolom lain (mis. kursi yang baru diatur WO) tidak ikut tertimpa. */
+const guestMetaSets = (prev: InvitedGuest | undefined, g: InvitedGuest): GuestMetaSet[] => {
+  const full = buildGuestMeta(g);
+  const old: Record<string, unknown> = prev ? { ...buildGuestMeta(prev) } : {};
+  const meta = Object.fromEntries(
+    Object.entries(full).filter(([k, v]) => !prev || JSON.stringify(old[k]) !== JSON.stringify(v))
+  ) as GuestExtendedMeta;
+  return [
+    { key: nameKey(g), from: prev && nameKey(prev), meta, full },
+    ...(g.code ? [{ key: g.code, from: prev?.code, meta, full }] : []),
+  ];
+};
 
 // Daftar terakhir yang diketahui sama dengan cloud, per akun. Simpan = kirim selisih terhadap daftar ini.
 const syncedGuests = new Map<string, InvitedGuest[]>();
@@ -725,14 +739,7 @@ const runSaveGuestsToCloud = async (
     const staleKeys = [...removed, ...changed.map((g) => baseById.get(g.id)!)]
       .flatMap((g) => [usedNames.has(nameKey(g)) ? '' : nameKey(g), !g.code || usedCodes.has(g.code) ? '' : g.code])
       .filter(Boolean);
-    const sets = [...added, ...changed].flatMap((g) => {
-      const prev = baseById.get(g.id);
-      const meta = buildGuestMeta(g);
-      return [
-        { key: nameKey(g), from: prev && nameKey(prev), meta },
-        { key: g.code, from: prev?.code, meta },
-      ];
-    });
+    const sets = [...added, ...changed].flatMap((g) => guestMetaSets(baseById.get(g.id), g));
     if (!(await patchGuestMetaInCloud(cust, sets, staleKeys))) return false;
 
     const removedCodes = removed.map((g) => g.code).filter((c): c is string => Boolean(c) && !usedCodes.has(c!));
@@ -797,23 +804,31 @@ const syncAndLoadGuests = async (cust: Customer): Promise<InvitedGuest[] | null>
   }
 };
 
+export interface SeatingState extends FloorPlan {
+  guests: InvitedGuest[];
+}
+
 /**
- * Simpan perubahan meja & kursi saja: hanya baris konfigurasi (__JOYEVER_CONFIG__) yang diperbarui.
- * Baris tamu (nama, nomor, kode, opened_at) tidak dihapus/diisi ulang, jadi jauh lebih aman & cepat.
+ * Simpan perubahan meja, denah & kursi saja (selisih terhadap `baseline`): hanya baris konfigurasi yang
+ * diperbarui. Baris tamu (nama, nomor, kode, opened_at) tidak disentuh.
  */
 export const saveSeatingToCloud = (
   cust: Customer,
-  tables: WeddingTable[],
-  guestList: InvitedGuest[]
+  baseline: { current: SeatingState },
+  next: SeatingState
 ): Promise<boolean> =>
-  enqueueCloudSave(cust, () => {
-    const guestMetaMap: Record<string, GuestExtendedMeta> = {};
-    guestList.forEach((g) => {
-      const meta = buildGuestMeta(g);
-      guestMetaMap[g.name.trim().toLowerCase()] = meta;
-      if (g.code) guestMetaMap[g.code] = { ...meta };
-    });
-    return saveSharedConfigToCloud(cust, tables, guestMetaMap, undefined, true);
+  enqueueCloudSave(cust, async () => {
+    const base = baseline.current;
+    const baseById = new Map(base.guests.map((g) => [g.id, g]));
+    const sets = next.guests
+      .filter((g) => {
+        const prev = baseById.get(g.id);
+        return !prev || JSON.stringify(buildGuestMeta(prev)) !== JSON.stringify(buildGuestMeta(g));
+      })
+      .flatMap((g) => guestMetaSets(baseById.get(g.id), g));
+    const ok = await saveFloorPlanToCloud(cust, base, next, sets);
+    if (ok) baseline.current = next;
+    return ok;
   });
 
 export const loadBaseUrlFromCloud = async (cust: Customer): Promise<string | null> => {
@@ -1759,8 +1774,11 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     if (cleaned.length === 0) return;
     setEventSessions(cleaned);
     setShowEventModal(false);
-    await saveEventSessionsToCloud(customer, cleaned);
-    showToast('Daftar acara berhasil disimpan!', 'success');
+    const ok = await enqueueCloudSave(customer, () => saveEventSessionsToCloud(customer, cleaned));
+    showToast(
+      ok ? 'Daftar acara berhasil disimpan!' : 'Gagal menyimpan daftar acara. Cek internet lalu coba lagi.',
+      ok ? 'success' : 'error'
+    );
   };
 
   const handleQuickAssignCategory = (guestId: string, category: GuestCategory) => {

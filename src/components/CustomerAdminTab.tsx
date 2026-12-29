@@ -110,6 +110,7 @@ export const CustomerAdminTab: React.FC<CustomerAdminTabProps> = ({
       }));
     } catch (err) {
       console.error(`Failed to toggle ${feature}:`, err);
+      window.alert('Gagal menyimpan. Cek internet lalu coba lagi.');
     } finally {
       setTogglingMap((prev) => ({ ...prev, [key]: false }));
     }
