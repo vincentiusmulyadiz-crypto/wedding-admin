@@ -1,6 +1,7 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import type { Customer, Rsvp } from '../types/database';
 import { getSupabase } from '../lib/supabase';
+import { useRsvpRefresh } from '../lib/useRsvpRefresh';
 import {
   formatDateIndonesian,
   formatDateTimeIndonesian,
@@ -40,7 +41,6 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ customer, onSelectTab 
   const [latestWishes, setLatestWishes] = useState<Rsvp[]>([]);
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [hasNewInsert, setHasNewInsert] = useState<boolean>(false);
-  const pollTimerRef = useRef<number | null>(null);
   const [eventSessions, setEventSessions] = useState<EventSessionItem[]>(() => loadStoredEventSessions(customer));
 
   // Daftar acara milik pasangan ini, supaya label kehadiran sama dengan Daftar Tamu
@@ -151,38 +151,15 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ customer, onSelectTab 
 
   useEffect(() => {
     fetchOverviewData();
-
-    const supabase = getSupabase();
-    const channelName = `realtime-rsvps-${customer.id}-${Date.now()}`;
-    const channel = supabase
-      .channel(channelName)
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'rsvps',
-          filter: `customer_id=eq.${customer.id}`,
-        },
-        () => {
-          setHasNewInsert(true);
-          fetchOverviewData(true);
-          setTimeout(() => setHasNewInsert(false), 4000);
-        }
-      )
-      .subscribe();
-
-    pollTimerRef.current = window.setInterval(() => {
-      fetchOverviewData(true);
-    }, 60000);
-
-    return () => {
-      supabase.removeChannel(channel);
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-      }
-    };
-  }, [customer?.id, fetchOverviewData]);
+  }, [fetchOverviewData]);
+  useRsvpRefresh(
+    customer?.id,
+    () => fetchOverviewData(true),
+    () => {
+      setHasNewInsert(true);
+      setTimeout(() => setHasNewInsert(false), 4000);
+    }
+  );
 
   const countdown = calculateCountdown(customer.event_date);
   const total = stats.totalRsvp;

@@ -823,7 +823,11 @@ const applyMetaSets = (
 /** Ubah guestMeta tamu tertentu saja. Meja, denah, sakelar fitur, dan data tamu lain di cloud tidak disentuh. */
 export async function patchGuestMetaInCloud(cust: Customer, sets: GuestMetaSet[], removeKeys: string[]): Promise<boolean> {
   if (sets.length === 0 && removeKeys.length === 0) return true;
-  return updateCloudConfig(cust, (raw) => ({ ...raw, guestMeta: applyMetaSets(raw.guestMeta, sets, removeKeys) }));
+  return updateCloudConfig(cust, (raw) => ({
+    ...raw,
+    guestMeta: applyMetaSets(raw.guestMeta, sets, removeKeys),
+    guestsUpdatedAt: new Date().toISOString(), // tanda untuk QR Check-In: daftar tamu perlu diunduh ulang
+  }));
 }
 
 /** Terapkan selisih base → next di atas daftar cloud terbaru (per id), tanpa menyentuh item dari perangkat lain. */

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type { Customer, Rsvp } from '../types/database';
 import { getSupabase } from '../lib/supabase';
+import { useRsvpRefresh } from '../lib/useRsvpRefresh';
 import {
   encodeGuestCode,
   decodeGuestCode,
@@ -1344,27 +1345,33 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
     }
   }, [customer?.id]);
 
-  // Fetch guest opened timestamps from public.guests table
+  // Fetch guest opened timestamps from public.guests table. Setelah pemuatan pertama, hanya yang baru dibuka.
+  const lastOpenRef = useRef<{ id: string; at: string }>({ id: '', at: '' });
   const fetchGuestOpens = useCallback(async () => {
     if (!customer?.id) return;
+    const since = lastOpenRef.current.id === customer.id ? lastOpenRef.current.at : '';
     try {
       const supabase = getSupabase();
-      const { data, error } = await supabase
+      const query = supabase
         .from('guests')
         .select('name, code, opened_at')
         .eq('customer_id', customer.id)
-        .neq('code', RESERVED_CONFIG_CODE)
-        .not('opened_at', 'is', null);
+        .neq('code', RESERVED_CONFIG_CODE);
+      const { data, error } = await (since ? query.gt('opened_at', since) : query.not('opened_at', 'is', null));
 
-      if (!error && Array.isArray(data)) {
-        const map = new Map<string, string>();
-        data.forEach((row: any) => {
-          if (row.opened_at) {
+      if (!error && Array.isArray(data) && (data.length > 0 || !since)) {
+        lastOpenRef.current = {
+          id: customer.id,
+          at: data.reduce((max: string, row: any) => (row.opened_at > max ? row.opened_at : max), since),
+        };
+        setGuestOpensMap((prev) => {
+          const map = new Map<string, string>(since ? prev : []);
+          data.forEach((row: any) => {
             if (row.code) map.set(row.code, row.opened_at);
             if (row.name) map.set(row.name.trim().toLowerCase(), row.opened_at);
-          }
+          });
+          return map;
         });
-        setGuestOpensMap(map);
       }
     } catch (err) {
       console.warn('Error fetching guest opens:', err);
@@ -1373,55 +1380,23 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
   useEffect(() => {
     fetchExistingRsvps();
+  }, [fetchExistingRsvps]);
+  useRsvpRefresh(customer?.id, fetchExistingRsvps);
+
+  // Status "dibuka": cek tiap menit selagi halaman dilihat (tanpa realtime tabel guests, karena
+  // setiap perubahan di sana ikut mengirim seluruh isi konfigurasi ke semua perangkat)
+  useEffect(() => {
     fetchGuestOpens();
-
-    if (!customer?.id) return;
-    const supabase = getSupabase();
-    const rsvpChannelName = `realtime-links-rsvps-${customer.id}-${Date.now()}`;
-    const rsvpChannel = supabase
-      .channel(rsvpChannelName)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'rsvps',
-          filter: `customer_id=eq.${customer.id}`,
-        },
-        () => {
-          fetchExistingRsvps();
-        }
-      )
-      .subscribe();
-
-    const guestsChannelName = `realtime-links-guests-${customer.id}-${Date.now()}`;
-    const guestsChannel = supabase
-      .channel(guestsChannelName)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'guests',
-          filter: `customer_id=eq.${customer.id}`,
-        },
-        () => {
-          fetchGuestOpens();
-        }
-      )
-      .subscribe();
-
-    const timer = window.setInterval(() => {
-      fetchExistingRsvps();
-      fetchGuestOpens();
-    }, 30000);
-
-    return () => {
-      supabase.removeChannel(rsvpChannel);
-      supabase.removeChannel(guestsChannel);
-      clearInterval(timer);
+    const check = () => {
+      if (!document.hidden) fetchGuestOpens();
     };
-  }, [customer?.id, fetchExistingRsvps, fetchGuestOpens]);
+    const timer = window.setInterval(check, 60_000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [fetchGuestOpens]);
 
   // Enriched Guests with generated links, codes, and RSVP status
   const enrichedGuests = useMemo(() => {

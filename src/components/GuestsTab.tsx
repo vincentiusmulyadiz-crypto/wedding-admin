@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import type { Customer, Rsvp } from '../types/database';
 import { getSupabase } from '../lib/supabase';
+import { useRsvpRefresh } from '../lib/useRsvpRefresh';
 import { formatDateTimeIndonesian, getDetailedAttendanceInfo, getCleanWishText, withoutWish } from '../lib/format';
 import { decodeGuestCode } from '../lib/guestCode';
 import { loadStoredGuests } from './GuestLinksTab';
@@ -221,7 +222,8 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
         supabase
           .from('guests')
           .select('name, phone, code')
-          .eq('customer_id', customer.id),
+          .eq('customer_id', customer.id)
+          .eq('phone', 'GROUP_WA'), // hanya link grup yang dipakai di halaman ini
       ]);
 
       if (guestRows && guestRows.length > 0) {
@@ -260,35 +262,8 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
 
   useEffect(() => {
     fetchGuests();
-
-    if (!customer?.id) return;
-    const supabase = getSupabase();
-    const channelName = `realtime-guests-tab-${customer.id}-${Date.now()}`;
-    const channel = supabase
-      .channel(channelName)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'rsvps',
-          filter: `customer_id=eq.${customer.id}`,
-        },
-        () => {
-          fetchGuests();
-        }
-      )
-      .subscribe();
-
-    const pollTimer = window.setInterval(() => {
-      fetchGuests();
-    }, 30000);
-
-    return () => {
-      supabase.removeChannel(channel);
-      clearInterval(pollTimer);
-    };
-  }, [customer?.id, fetchGuests]);
+  }, [fetchGuests]);
+  useRsvpRefresh(customer?.id, fetchGuests);
 
   // Client-side filtering & sorting
   const filteredAndSortedRsvps = React.useMemo(() => {
