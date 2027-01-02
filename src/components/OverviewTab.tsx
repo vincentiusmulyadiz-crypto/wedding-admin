@@ -7,10 +7,12 @@ import {
   formatDateTimeIndonesian,
   formatTimeOnly,
   calculateCountdown,
+  getAttendanceBadge,
   getDetailedAttendanceInfo,
   getCleanWishText,
 } from '../lib/format';
-import { loadSharedConfigFromCloud, loadStoredEventSessions, type EventSessionItem } from '../lib/tableSync';
+import { loadSharedConfigFromCloud, loadStoredEventSessions, type GuestExtendedMeta } from '../lib/tableSync';
+import { getInvitedEvents, type EventSessionItem } from '../lib/eventSessions';
 import { StatCardsSkeleton } from './Skeleton';
 import {
   CheckCircle2,
@@ -42,13 +44,17 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ customer, onSelectTab 
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [hasNewInsert, setHasNewInsert] = useState<boolean>(false);
   const [eventSessions, setEventSessions] = useState<EventSessionItem[]>(() => loadStoredEventSessions(customer));
+  const [guestMeta, setGuestMeta] = useState<Record<string, GuestExtendedMeta>>({});
 
   // Daftar acara milik pasangan ini, supaya label kehadiran sama dengan Daftar Tamu
   useEffect(() => {
     let isCancelled = false;
     setEventSessions(loadStoredEventSessions(customer));
+    setGuestMeta({});
     loadSharedConfigFromCloud(customer).then((shared) => {
-      if (!isCancelled) setEventSessions(shared.eventSessions);
+      if (isCancelled) return;
+      setEventSessions(shared.eventSessions);
+      setGuestMeta(shared.guestMeta);
     });
     return () => {
       isCancelled = true;
@@ -85,37 +91,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ customer, onSelectTab 
       let belumPasti = 0;
       let totalPaxHadir = 0;
 
-      let countAttendAll = 0;
-      let countResepsi = 0;
-      let countAdat = 0;
-      let countAkad = 0;
-      let countResepsiAdat = 0;
-      let countResepsiAkad = 0;
-      let countHadirUmum = 0;
-
       rows.forEach((r) => {
-        const { badge, eventCategory } = getDetailedAttendanceInfo(r.attendance, r.message);
+        const badge = getAttendanceBadge(r.attendance);
         const guestCount = typeof r.guests === 'number' ? r.guests : parseInt(String(r.guests || 1), 10) || 1;
 
         if (badge.group === 'hadir') {
           hadir++;
           totalPaxHadir += guestCount;
-
-          if (eventCategory === 'semuanya') {
-            countAttendAll++;
-          } else if (eventCategory === 'resepsi_saja') {
-            countResepsi++;
-          } else if (eventCategory === 'akad_saja') {
-            countAkad++;
-          } else if (eventCategory === 'adat_saja') {
-            countAdat++;
-          } else if (eventCategory === 'resepsi_adat') {
-            countResepsiAdat++;
-          } else if (eventCategory === 'resepsi_akad') {
-            countResepsiAkad++;
-          } else {
-            countHadirUmum++;
-          }
         } else if (badge.group === 'tidak_hadir') {
           tidakHadir++;
         } else {
@@ -349,7 +331,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ customer, onSelectTab 
         ) : (
           <div className="space-y-3">
             {latestWishes.slice(0, 3).map((item) => {
-              const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message, eventSessions);
+              const { badge, eventDetail } = getDetailedAttendanceInfo(
+                item.attendance,
+                item.message,
+                eventSessions,
+                getInvitedEvents(guestMeta, item.guest_param)
+              );
               return (
                 <div
                   key={item.id}

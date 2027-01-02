@@ -1,5 +1,6 @@
 import type { Customer } from '../types/database';
 import { getSupabase } from './supabase';
+import { DEFAULT_EVENT_SESSIONS, type EventSessionItem } from './eventSessions';
 
 export type GuestCategory = 'VVIP' | 'VIP' | 'Reguler';
 export type TableShape = 'round' | 'rect' | 'square';
@@ -16,17 +17,6 @@ export interface FloorElement {
   rotation?: number;
   color?: string;
 }
-
-export interface EventSessionItem {
-  id: string;
-  label: string;
-  code: string; // 'a', 'r', '3', '4', ...
-}
-
-export const DEFAULT_EVENT_SESSIONS: EventSessionItem[] = [
-  { id: 'akad', label: 'Akad', code: 'a' },
-  { id: 'reception', label: 'Resepsi', code: 'r' },
-];
 
 export interface WeddingTable {
   id: string;
@@ -941,6 +931,7 @@ export function loadStoredEventSessions(cust: Customer): EventSessionItem[] {
             id: s.id,
             label: s.label.trim() || `Acara ${idx + 1}`,
             code: s.code || (idx === 0 ? 'a' : idx === 1 ? 'r' : String(idx + 1)),
+            ...(Array.isArray(s.formerNames) ? { formerNames: s.formerNames } : {}),
           }));
       }
     }

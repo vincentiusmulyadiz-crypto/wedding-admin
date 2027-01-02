@@ -4,12 +4,12 @@ import {
   type TableShape,
   type FloorElement,
   type FloorElementKind,
-  type EventSessionItem,
   formatSeatCode,
   getTableCanvasDimensions,
   findSmartTablePosition,
   findSmartElementPosition,
 } from '../lib/tableSync';
+import type { EventSessionItem } from '../lib/eventSessions';
 import type { InvitedGuest } from './GuestLinksTab';
 import {
   Search,

@@ -12,7 +12,6 @@ import {
   saveStoredFloorElements,
   loadStoredFloorElements,
   loadStoredEventSessions,
-  type EventSessionItem,
   loadSharedConfigFromCloud,
   formatSeatCode,
   getShapePrefix,
@@ -20,6 +19,7 @@ import {
   getOccupiedSeatsForTable,
   allocateTableSeats,
 } from '../lib/tableSync';
+import type { EventSessionItem } from '../lib/eventSessions';
 import { TableFloorPlan } from './TableFloorPlan';
 import {
   type InvitedGuest,

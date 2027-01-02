@@ -1,5 +1,6 @@
 import type { Rsvp } from '../types/database';
-import type { EventSessionItem, WeddingTable } from './tableSync';
+import type { WeddingTable } from './tableSync';
+import type { EventSessionItem } from './eventSessions';
 import { decodeGuestCode } from './guestCode';
 
 export type SeatStatus = 'hadir' | 'tidak_hadir' | 'belum_pasti' | 'belum_rsvp';

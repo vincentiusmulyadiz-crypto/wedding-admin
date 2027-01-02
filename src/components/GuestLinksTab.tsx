@@ -24,8 +24,6 @@ import {
   isTableManagementEnabled,
   isGuestCategoryEnabled,
   isEventFilterEnabled,
-  type EventSessionItem,
-  DEFAULT_EVENT_SESSIONS,
   loadStoredEventSessions,
   saveEventSessionsToCloud,
   formatEventFilterParam,
@@ -33,6 +31,7 @@ import {
   loadDeviceLimitFromCloud,
   saveDeviceLimitToCloud,
 } from '../lib/tableSync';
+import { DEFAULT_EVENT_SESSIONS, withFormerNames, type EventSessionItem } from '../lib/eventSessions';
 import { EntrancePassModal } from './EntrancePassModal';
 import { OnboardingTour, TOUR_START_KEY, type TourStep } from './OnboardingTour';
 import { normalizePhoneNumber, formatPhoneNumber, normalizeLineBreaks, copyTextSafe } from '../lib/format';
@@ -1740,12 +1739,14 @@ export const GuestLinksTab: React.FC<GuestLinksTabProps> = ({
 
   const handleSaveEventSessions = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = editingSessions
-      .map((s, idx) => ({
+    const cleaned = withFormerNames(
+      eventSessions,
+      editingSessions.map((s, idx) => ({
         id: s.id || `ev-${idx + 1}-${Date.now()}`,
         label: s.label.trim() || `Acara ${idx + 1}`,
         code: s.code || (idx === 0 ? 'a' : idx === 1 ? 'r' : String(idx + 1)),
-      }));
+      }))
+    );
     if (cleaned.length === 0) return;
     setEventSessions(cleaned);
     setShowEventModal(false);

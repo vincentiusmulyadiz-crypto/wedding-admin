@@ -8,8 +8,9 @@ import { loadStoredGuests } from './GuestLinksTab';
 import {
   loadStoredEventSessions,
   loadSharedConfigFromCloud,
-  type EventSessionItem,
+  type GuestExtendedMeta,
 } from '../lib/tableSync';
+import { getInvitedEvents, type EventSessionItem } from '../lib/eventSessions';
 import { DEMO_ROMEO_JULIET_RSVPS } from '../data/demoData';
 import { exportToCsv } from '../lib/csv';
 import { TableSkeleton } from './Skeleton';
@@ -110,14 +111,21 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
   const [eventSessions, setEventSessions] = useState<EventSessionItem[]>(() =>
     loadStoredEventSessions(customer)
   );
+  const [guestMeta, setGuestMeta] = useState<Record<string, GuestExtendedMeta>>({});
+  const attendanceOf = useCallback(
+    (r: Rsvp) =>
+      getDetailedAttendanceInfo(r.attendance, r.message, eventSessions, getInvitedEvents(guestMeta, r.guest_param)),
+    [eventSessions, guestMeta]
+  );
 
   useEffect(() => {
     let isCancelled = false;
     setEventSessions(loadStoredEventSessions(customer));
+    setGuestMeta({});
     loadSharedConfigFromCloud(customer).then((shared) => {
-      if (!isCancelled && Array.isArray(shared.eventSessions)) {
-        setEventSessions(shared.eventSessions);
-      }
+      if (isCancelled) return;
+      if (Array.isArray(shared.eventSessions)) setEventSessions(shared.eventSessions);
+      setGuestMeta(shared.guestMeta);
     });
     const onSessionsUpdated = (e: Event) => {
       const detail = (e as CustomEvent).detail;
@@ -268,11 +276,7 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
   // Client-side filtering & sorting
   const filteredAndSortedRsvps = React.useMemo(() => {
     return allRsvps.filter((r) => {
-      const { badge, eventCategory, matchedSessionIds } = getDetailedAttendanceInfo(
-        r.attendance,
-        r.message,
-        eventSessions
-      );
+      const { badge, attendsAll, matchedSessionIds } = attendanceOf(r);
 
       // 1. Status Filter: 'all' | 'hadir' | 'tidak_hadir' | 'belum_pasti'
       if (primaryStatusFilter !== 'all') {
@@ -288,7 +292,7 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
           if (!(matchedSessionIds.length === 1 && matchedSessionIds[0] === targetId)) {
             return false;
           }
-        } else if (eventCategory !== eventFilter) {
+        } else if (!attendsAll) {
           return false;
         }
       }
@@ -306,12 +310,10 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
 
       return true;
     }).sort((a, b) => {
-      const infoA = getDetailedAttendanceInfo(a.attendance, a.message, eventSessions);
-      const infoB = getDetailedAttendanceInfo(b.attendance, b.message, eventSessions);
+      const infoA = attendanceOf(a);
+      const infoB = attendanceOf(b);
       const badgeA = infoA.badge;
       const badgeB = infoB.badge;
-      const catA = infoA.eventCategory;
-      const catB = infoB.eventCategory;
 
       switch (sortBy) {
         case 'created_at-desc':
@@ -343,8 +345,8 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
 
         // Sorting Jenis Kehadiran
         case 'event-semuanya-first': {
-          const isA = catA === 'semuanya' ? 0 : 1;
-          const isB = catB === 'semuanya' ? 0 : 1;
+          const isA = infoA.attendsAll ? 0 : 1;
+          const isB = infoB.attendsAll ? 0 : 1;
           return isA - isB;
         }
 
@@ -359,7 +361,7 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
         }
       }
     });
-  }, [allRsvps, primaryStatusFilter, eventFilter, searchQuery, sortBy, eventSessions]);
+  }, [allRsvps, primaryStatusFilter, eventFilter, searchQuery, sortBy, attendanceOf]);
 
   const totalCount = filteredAndSortedRsvps.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
@@ -525,7 +527,7 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
       const exportItems = filteredAndSortedRsvps;
 
       const rowsData = exportItems.map((item) => {
-        const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message, eventSessions);
+        const { badge, eventDetail } = attendanceOf(item);
         const statusLabel = eventDetail ? `${badge.label} (${eventDetail})` : badge.label;
         return [
           item.created_at,
@@ -928,7 +930,7 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
               </thead>
               <tbody className="divide-y divide-[#eee5d4]">
                 {paginatedRsvps.map((item) => {
-                  const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message, eventSessions);
+                  const { badge, eventDetail } = attendanceOf(item);
                   const groupBadge = resolveGroupBadge(item);
                   const cleanWish = getCleanWishText(item.message);
                   return (
@@ -1016,7 +1018,7 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
           {/* Mobile Stacked Cards View */}
           <div className="md:hidden space-y-3">
             {paginatedRsvps.map((item) => {
-              const { badge, eventDetail } = getDetailedAttendanceInfo(item.attendance, item.message, eventSessions);
+              const { badge, eventDetail } = attendanceOf(item);
               const groupBadge = resolveGroupBadge(item);
               const cleanWish = getCleanWishText(item.message);
               return (
@@ -1171,11 +1173,7 @@ export const GuestsTab: React.FC<GuestsTabProps> = ({ customer }) => {
 
               {/* Status Badge & Acara */}
               {(() => {
-                const { badge, eventDetail } = getDetailedAttendanceInfo(
-                  selectedGuest.attendance,
-                  selectedGuest.message,
-                  eventSessions
-                );
+                const { badge, eventDetail } = attendanceOf(selectedGuest);
                 return (
                   <div className="p-4 rounded-2xl bg-[#faf6ee] border border-[#ded4be] space-y-3">
                     <div className="flex items-center justify-between">

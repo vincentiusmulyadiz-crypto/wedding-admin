@@ -1,5 +1,5 @@
 import type { AttendanceType } from '../types/database';
-import type { EventSessionItem } from './tableSync';
+import { classifyEventAttendance, type EventSessionItem } from './eventSessions.ts';
 
 export function formatDateIndonesian(dateString: string | null | undefined): string {
   if (!dateString) return '-';
@@ -84,201 +84,6 @@ export function calculateCountdown(eventDateString: string | null | undefined): 
   }
 }
 
-export type EventCategory =
-  | 'resepsi_saja'
-  | 'akad_saja'
-  | 'adat_saja'
-  | 'resepsi_adat'
-  | 'resepsi_akad'
-  | 'semuanya'
-  | 'umum';
-
-export function classifyEventAttendance(
-  attendance: AttendanceType | string,
-  message?: string | null,
-  eventSessions?: EventSessionItem[]
-): {
-  category: EventCategory;
-  label: string;
-  matchedSessionIds: string[];
-} {
-  const att = (attendance || '').toLowerCase().trim();
-  const msg = (message || '').toLowerCase();
-
-  // Extract event tag from message if present e.g. [Hadir: Acara Adat] or [Hadir: Pemberkatan, Acara Adat]
-  const tagMatch = msg.match(/\[hadir:\s*([^\]]+)\]/i);
-  const tagContent = tagMatch ? tagMatch[1].toLowerCase().trim() : '';
-
-  const hasAttendAll =
-    att === 'hadir_semua' ||
-    tagContent.includes('attend all') ||
-    tagContent.includes('semua acara') ||
-    tagContent === 'all' ||
-    msg.includes('attend all') ||
-    msg.includes('semua acara');
-
-  // If custom/account eventSessions are available, match dynamically against them first
-  if (Array.isArray(eventSessions) && eventSessions.length > 0) {
-    if (hasAttendAll) {
-      const allLabel =
-        eventSessions.length === 2
-          ? `${eventSessions[0].label} & ${eventSessions[1].label}`
-          : 'Semua Acara';
-      return {
-        category: 'semuanya',
-        label: allLabel,
-        matchedSessionIds: eventSessions.map((s) => s.id),
-      };
-    }
-
-    if (att === 'hadir_keduanya' || tagContent.includes('keduanya')) {
-      const firstTwo = eventSessions.slice(0, 2);
-      return {
-        category: eventSessions.length <= 2 ? 'semuanya' : 'resepsi_akad',
-        label: firstTwo.map((s) => s.label).join(' & '),
-        matchedSessionIds: firstTwo.map((s) => s.id),
-      };
-    }
-
-    const matched: EventSessionItem[] = [];
-    if (tagContent) {
-      // Split comma-separated event titles inside [Hadir: ...]
-      const tagParts = tagContent
-        .split(',')
-        .map((p) => p.trim())
-        .filter(Boolean);
-      eventSessions.forEach((sess, idx) => {
-        const lowerLbl = sess.label.toLowerCase().trim();
-        const isComposite = /[&,]/.test(lowerLbl);
-        const directMatch = tagParts.some((part) => {
-          if (part === lowerLbl) return true;
-          if (isComposite) return false;
-          return part.includes(lowerLbl) || lowerLbl.includes(part);
-        });
-        const legacyFirstMatch =
-          !isComposite &&
-          idx === 0 &&
-          tagParts.some(
-            (part) =>
-              part.includes('akad') ||
-              part.includes('pemberkatan') ||
-              part.includes('matrimony')
-          );
-        const legacySecondMatch =
-          !isComposite &&
-          idx === 1 &&
-          tagParts.some(
-            (part) => part.includes('resepsi') || part.includes('reservation')
-          );
-        if (directMatch || legacyFirstMatch || legacySecondMatch) {
-          matched.push(sess);
-        }
-      });
-    } else if (att === 'hadir_pemberkatan' && eventSessions[0]) {
-      matched.push(eventSessions[0]);
-    } else if (att === 'hadir_resepsi' && eventSessions[1]) {
-      matched.push(eventSessions[1]);
-    } else if (att === 'hadir_adat') {
-      const adatSess =
-        eventSessions.find((s) => !/[&,]/.test(s.label) && (s.label.toLowerCase().includes('adat') || s.label.toLowerCase().includes('ngunduh'))) ||
-        eventSessions.find((s) => s.label.toLowerCase().includes('adat')) ||
-        eventSessions[1] ||
-        eventSessions[0];
-      if (adatSess) matched.push(adatSess);
-    }
-
-    if (matched.length === 1) {
-      const only = matched[0];
-      const idx = eventSessions.findIndex((s) => s.id === only.id);
-      const legacyCat: EventCategory = only.label.toLowerCase().includes('adat')
-        ? 'adat_saja'
-        : idx === 0
-        ? 'akad_saja'
-        : idx === 1
-        ? 'resepsi_saja'
-        : 'umum';
-      return {
-        category: legacyCat,
-        label: `${only.label} Saja`,
-        matchedSessionIds: [only.id],
-      };
-    }
-
-    if (matched.length >= 2) {
-      const isAll = matched.length >= eventSessions.length;
-      return {
-        category: isAll ? 'semuanya' : 'resepsi_akad',
-        label: matched.map((s) => s.label).join(' & '),
-        matchedSessionIds: matched.map((s) => s.id),
-      };
-    }
-  }
-
-  const combined = `${att} ${tagContent} ${msg}`;
-
-  const hasReservationOrResepsi =
-    att === 'hadir_resepsi' ||
-    tagContent.includes('resepsi') ||
-    tagContent.includes('reservation') ||
-    combined.includes('resepsi') ||
-    combined.includes('reservation');
-
-  const hasAkadOrMatrimony =
-    att === 'hadir_pemberkatan' ||
-    tagContent.includes('pemberkatan') ||
-    tagContent.includes('akad') ||
-    tagContent.includes('matrimony') ||
-    combined.includes('pemberkatan') ||
-    combined.includes('akad') ||
-    combined.includes('matrimony');
-
-  const hasAdat =
-    att === 'hadir_adat' ||
-    tagContent.includes('adat') ||
-    combined.includes('adat');
-
-  // 1. Semuanya / Attend All
-  if (hasAttendAll || (hasReservationOrResepsi && hasAkadOrMatrimony && hasAdat)) {
-    return { category: 'semuanya', label: 'Semua Acara', matchedSessionIds: [] };
-  }
-
-  // 2. Resepsi dan Adat
-  if (hasReservationOrResepsi && hasAdat && !hasAkadOrMatrimony) {
-    return { category: 'resepsi_adat', label: 'Resepsi & Adat', matchedSessionIds: [] };
-  }
-
-  // 3. Resepsi dan Akad / Pemberkatan (termasuk hadir_keduanya)
-  if (
-    att === 'hadir_keduanya' ||
-    tagContent.includes('keduanya') ||
-    (hasReservationOrResepsi && hasAkadOrMatrimony && !hasAdat)
-  ) {
-    return { category: 'resepsi_akad', label: 'Resepsi & Akad', matchedSessionIds: [] };
-  }
-
-  // 4. Resepsi Saja (termasuk Reservation Only / Hadir: Reservation)
-  if (hasReservationOrResepsi && !hasAkadOrMatrimony && !hasAdat) {
-    return { category: 'resepsi_saja', label: 'Resepsi Saja', matchedSessionIds: [] };
-  }
-
-  // 5. Akad Saja / Pemberkatan Saja
-  if (hasAkadOrMatrimony && !hasReservationOrResepsi && !hasAdat) {
-    return { category: 'akad_saja', label: 'Akad Saja', matchedSessionIds: [] };
-  }
-
-  // 6. Adat Saja
-  if (hasAdat && !hasReservationOrResepsi && !hasAkadOrMatrimony) {
-    return { category: 'adat_saja', label: 'Adat Saja', matchedSessionIds: [] };
-  }
-
-  // Default fallback if hadir without specific ceremony tag
-  if (att.startsWith('hadir') || att === 'attending') {
-    return { category: 'umum', label: 'Hadir', matchedSessionIds: [] };
-  }
-
-  return { category: 'umum', label: '', matchedSessionIds: [] };
-}
-
 const EVENT_TAG = /^\[Hadir:[^\]]+\]\s*/i;
 
 /** Ucapan tamu tanpa catatan "[Hadir: ...]". */
@@ -292,8 +97,8 @@ export function getCleanWishText(message?: string | null): string {
  */
 export function withoutWish(
   attendance: AttendanceType,
-  message?: string | null,
-  eventSessions?: EventSessionItem[]
+  message: string | null | undefined,
+  eventSessions: EventSessionItem[]
 ): { attendance: AttendanceType; message: string | null }[] {
   const tag = (message || '').match(EVENT_TAG)?.[0].trim() || null;
   const tagged = { attendance, message: tag };
@@ -345,8 +150,9 @@ export function getAttendanceBadge(attendance: AttendanceType | string): {
 
 export function getDetailedAttendanceInfo(
   attendance: AttendanceType | string,
-  message?: string | null,
-  eventSessions?: EventSessionItem[]
+  message: string | null | undefined,
+  eventSessions: EventSessionItem[],
+  invitedTo?: string
 ): {
   badge: {
     group: 'hadir' | 'tidak_hadir' | 'belum_pasti';
@@ -354,23 +160,19 @@ export function getDetailedAttendanceInfo(
     colorClass: string;
     bgClass: string;
   };
-  eventCategory: EventCategory;
   eventDetail: string;
   matchedSessionIds: string[];
+  attendsAll: boolean;
 } {
   const badge = getAttendanceBadge(attendance);
-  const { category, label, matchedSessionIds } = classifyEventAttendance(
+  const { label, matchedSessionIds, attendsAll } = classifyEventAttendance(
     attendance,
     message,
-    eventSessions
+    eventSessions,
+    invitedTo
   );
 
-  return {
-    badge,
-    eventCategory: category,
-    eventDetail: label,
-    matchedSessionIds,
-  };
+  return { badge, eventDetail: label, matchedSessionIds, attendsAll };
 }
 
 export function translateAuthError(errorMsg: string): string {
